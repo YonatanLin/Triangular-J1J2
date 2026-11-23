@@ -34,7 +34,7 @@ from ResultsIO import LoadLattice, LoadPsi, MPS_LATTICE_FILE
 from WaveFunctionProperties import (plot_scalar_spin_chirality, compute_structure_factor_grid,
                                     plot_structure_factor, structure_factor, ComputeMomentumSpaceStructureFactor,
                                     CalculateSpinSpinCorrelations, SpinComponentsOutput, SaveSpinComponentsOutput,
-                                    HasRemovedSites, LatticeSiteExists)
+                                    HasRemovedSites, LatticeSiteExists, minimum_image_displacements, k_grid)
 
 setup_logging(to_stdout="INFO")
 if not local:
@@ -103,6 +103,16 @@ def ChangeChiInDMRGParams(dmrg_params, chi_max, ramp=True):
     dmrg_params["chi_list"] = {0: 50, 3: 100, 7: chi_max} if ramp else {0: chi_max}
 
 
+def _IsDefaultIntParam(value):
+    """ whether value (possibly a string of an input file) is None or 0, the default left out of the case dir name """
+    return value is None or str(value) == "None" or int(value) == 0
+
+
+def GsIndexDirTag(gs_manifold_index):
+    """ the _gsindex_<i> tag of a Gutzwiller case dir name, left out for the default gs_manifold_index 0 """
+    return "" if _IsDefaultIntParam(gs_manifold_index) else f"_gsindex_{gs_manifold_index}"
+
+
 def GutzwillerCaseNameSuffix(norm_magz, monopole_Q, svd_min=None, jastrow_nn_zz=0.0, jastrow_chi_max=None,
                              jastrow_nn_xy=0.0, jastrow_trotter_res=None, virtual_parity=None):
     """ the lattice independent part of the Gutzwiller case directory name """
@@ -110,7 +120,7 @@ def GutzwillerCaseNameSuffix(norm_magz, monopole_Q, svd_min=None, jastrow_nn_zz=
     if float(norm_magz) > 1e-15:
         norm_magz_float = float(norm_magz)
         case_name += f"_magz_{norm_magz_float:.4f}"
-    if monopole_Q is not None:
+    if not _IsDefaultIntParam(monopole_Q):
         case_name += f"_monQ_{monopole_Q}"
     if svd_min is not None and str(svd_min) != "None":
         case_name += f"_svdmin_{svd_min}"
@@ -143,11 +153,14 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
                           z2_bond_sign=None, virtual_parity=None, helical=False, remove_sites=None):
     # helical: the helical YC cylinder, YCLy-1 in the notation of He et al., PRX 7, 031020 (2017)
     # remove_sites: _rm_<remove_sites> after the gsindex (validated by ParseRemovedSites, before any job is sent)
+    # the default gs_manifold_index and monopole_Q (0) are left out (GsIndexDirTag, GutzwillerCaseNameSuffix); the dirs
+    # of the runs from before keep them, see PostProcess.DropDefaultTagsFromDirNames
     removes_sites = ParseRemovedSites(remove_sites, Lx, Ly, geometry) is not None
     if parse_bool(helical):
         assert geometry == "YC", "the helical cylinder is implemented for YC only"
         geometry = f"YC{Ly}-1"
-    case_name = f"{bc_MPS}_Lx_{Lx}_Ly_{Ly}_chi_{chi_max}_flux_{flux}_{geometry}_gsindex_{gs_manifold_index}"
+    case_name = (f"{bc_MPS}_Lx_{Lx}_Ly_{Ly}_chi_{chi_max}_flux_{flux}_{geometry}"
+                 f"{GsIndexDirTag(gs_manifold_index)}")
     if removes_sites:
         case_name += f"_rm_{remove_sites}"
 
@@ -166,7 +179,7 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
 
 def KagomeGutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, bc_MPS, gs_manifold_index, norm_magz,
                                 monopole_Q, **suffix_kwargs):
-    case_name = f"Kagome_{bc_MPS}_Lx_{Lx}_Ly_{Ly}_chi_{chi_max}_flux_{flux}_gsindex_{gs_manifold_index}"
+    case_name = f"Kagome_{bc_MPS}_Lx_{Lx}_Ly_{Ly}_chi_{chi_max}_flux_{flux}{GsIndexDirTag(gs_manifold_index)}"
     suffix_kwargs["virtual_parity"] = _VirtualParityForDirName(suffix_kwargs.get("virtual_parity"), bc_MPS)
     case_name += GutzwillerCaseNameSuffix(norm_magz, monopole_Q, **suffix_kwargs)
     case_name += "/"
@@ -1014,6 +1027,54 @@ def calculateStructureFactorAtSpecialPoints(lat, spin_corr_x, special_bz_points=
         special_points_structure_factor[ind, 0:2] = k
         special_points_structure_factor[ind, 2] = sf_at_special_point
     return special_points_structure_factor
+
+
+def BulkSiteIndices(lat, n_edge_columns=3, N=None):
+    """
+    MPS indices of the bulk sites of lat: the sites whose x unit cell coordinate is at least n_edge_columns away from
+    both ends of the cylinder, i.e. n_edge_columns <= x < Lx - n_edge_columns. N is the number of sites the
+    correlations are given on (default lat.N_sites).
+    """
+    N = lat.N_sites if N is None else N
+    xs = np.array([lat.mps2lat_idx(i)[0] for i in range(N)])
+    Lx = lat.Ls[0]
+    bulk = np.flatnonzero((xs >= n_edge_columns) & (xs < Lx - n_edge_columns))
+    if len(bulk) == 0:
+        raise ValueError(f"removing {n_edge_columns} columns from each edge of an Lx = {Lx} lattice leaves no sites")
+    return bulk
+
+
+def ComputeBulkStructureFactor(spin_corr_x, lat, n_edge_columns=3, n1=None, n2=None, ks=None):
+    """
+    S(k) from the bulk correlations only, discarding n_edge_columns columns at each open end of the cylinder:
+
+        S_bulk(k) = (1/N_bulk) sum_{i,j in bulk} e^{i k.(r_i - r_j)} <S_i . S_j>
+
+    with the same minimum-image displacements (wrapped around the periodic direction) as
+    ComputeMomentumSpaceStructureFactor. With n_edge_columns = 0 it reduces to the full lattice S(k).
+
+    spin_corr_x: the <S_i . S_j> matrix on all the sites of lat (MPS order), as saved in spin_corr_x.csv.
+    n1, n2: k grid resolution along the reciprocal basis vectors; default the native resolution of the bulk region,
+            Lx - 2 n_edge_columns and Ly. ks: explicit (M, 2) array of momenta, overrides n1, n2.
+
+    Returns ks (M, 2) and S_bulk(k) (M,), in the format of ComputeMomentumSpaceStructureFactor (so they can be passed
+    to plot_structure_factor).
+    """
+    spin_corr_x = np.asarray(spin_corr_x)
+    N = spin_corr_x.shape[0]
+    bulk = BulkSiteIndices(lat, n_edge_columns, N)
+    if ks is None:
+        b1, b2 = lat.reciprocal_basis
+        n1 = lat.Ls[0] - 2 * n_edge_columns if n1 is None else n1
+        n2 = lat.Ls[1] if n2 is None else n2
+        ks = k_grid(lat, n1, n2, b1, b2)
+    ks = np.atleast_2d(np.asarray(ks, dtype=float))
+
+    rdisp = minimum_image_displacements(lat, N)[np.ix_(bulk, bulk)]  # (N_bulk, N_bulk, 2)
+    corr_bulk = spin_corr_x[np.ix_(bulk, bulk)]
+    # the phase matrix and the correlations are Hermitian, so the sum is real up to numerical noise
+    Sk = np.array([np.real(np.einsum('ij,ij->', np.exp(1j * (rdisp @ k)), corr_bulk)) for k in ks]) / len(bulk)
+    return ks, Sk
 
 
 class DMRGLatticeSpec:

@@ -209,17 +209,78 @@ def test_mean_field_couplings_are_full_cylinder_minus_removed_sites(model_type, 
         assert all(np.isclose(terms[key], expected[key]) for key in expected)
 
 
+@pytest.mark.parametrize("model_type", ["Dirac", "Z2"])
+def test_gs_manifold_index_needs_zero_modes(model_type):
+    """ the odd sector spectrum has no zero modes, so a nonzero gs_manifold_index must fail rather than be ignored """
+    from tenpy.networks.site import FermionSite
+    from Gutzwiller import CalculateExactCMatrixForMeanFieldModel
+
+    Lx, Ly = 6, 4
+    spec = GutzwillerSpec(model_type)
+    params = spec.mean_field_params(0.0, 0, particle_hole=True)
+    params["lattice"] = spec.fermion_lattice(FermionSite("N"), Lx, Ly, True, "finite")
+    model = spec.mean_field_model(params)
+    C, _ = CalculateExactCMatrixForMeanFieldModel(model, model_type, 0, True)
+    assert C.shape == (2 * (Lx * Ly - 2),) * 2
+    with pytest.raises(AssertionError, match="gs_manifold_index"):
+        CalculateExactCMatrixForMeanFieldModel(model, model_type, 1, True)
+
+
 def test_gutzwiller_dir_name():
     from Main import GutzwillerCaseDirName
     from PostProcess import TRIANGULAR_GUTZWILLER_CASE_NAME
 
     name = GutzwillerCaseDirName("r/", 24, 6, 1000, 0.0, "YC", "finite", 0, "Dirac", 0.0, 0, remove_sites="edges")
-    assert name == "r/Dirac_finite_Lx_24_Ly_6_chi_1000_flux_0.0_YC_gsindex_0_rm_edges_monQ_0/"
+    assert name == "r/Dirac_finite_Lx_24_Ly_6_chi_1000_flux_0.0_YC_rm_edges/"
     assert TRIANGULAR_GUTZWILLER_CASE_NAME.match(name[2:-1]) is not None  # the energy post-process finds it
     assert GutzwillerCaseDirName("r/", 24, 6, 1000, 0.0, "YC", "finite", 0, "Dirac", 0.0, 0, remove_sites="None") == \
         GutzwillerCaseDirName("r/", 24, 6, 1000, 0.0, "YC", "finite", 0, "Dirac", 0.0, 0)
     with pytest.raises(ValueError):
         GutzwillerCaseDirName("r/", 24, 6, 1000, 0.0, "XC", "finite", 0, "Dirac", 0.0, 0, remove_sites="edges")
+
+
+def test_gutzwiller_dir_name_default_tags():
+    """ gsindex and monQ are in the name only when not 0 (also as the strings of an input file) """
+    from Main import GutzwillerCaseDirName
+    from PostProcess import TRIANGULAR_GUTZWILLER_CASE_NAME
+
+    args = ("r/", 24, 6, 1000, 0.0, "YC", "finite")
+    assert GutzwillerCaseDirName(*args, "0", "Dirac", 0.0, "0") == "r/Dirac_finite_Lx_24_Ly_6_chi_1000_flux_0.0_YC/"
+    assert GutzwillerCaseDirName(*args, 0, "Dirac", 0.0, None) == "r/Dirac_finite_Lx_24_Ly_6_chi_1000_flux_0.0_YC/"
+    name = GutzwillerCaseDirName(*args, 1, "Dirac", 0.0, 2, remove_sites="edges")
+    assert name == "r/Dirac_finite_Lx_24_Ly_6_chi_1000_flux_0.0_YC_gsindex_1_rm_edges_monQ_2/"
+    for case_name in ("Dirac_finite_Lx_24_Ly_6_chi_1000_flux_0.0_YC", "Z2_infinite_Lx_2_Ly_6_chi_10_flux_1.0_YC6-1_vpar_1",
+                      name[2:-1], "Dirac_finite_Lx_24_Ly_6_chi_1000_flux_0.0_YC_gsindex_0_monQ_0"):  # the last: old name
+        assert TRIANGULAR_GUTZWILLER_CASE_NAME.match(case_name) is not None, case_name
+    assert TRIANGULAR_GUTZWILLER_CASE_NAME.match("Z2_infinite_Lx_2_Ly_6_chi_10_flux_1.0_YC6-1").group(4) == "6"
+
+
+def test_drop_default_tags_from_dir_names(tmp_path):
+    from PostProcess import DropDefaultTagsFromDirNames
+
+    old_names = {"Dirac_finite_Lx_6_Ly_4_chi_10_flux_0.0_YC_gsindex_0_monQ_0":
+                     "Dirac_finite_Lx_6_Ly_4_chi_10_flux_0.0_YC",
+                 "Dirac_finite_Lx_6_Ly_4_chi_10_flux_1.0_YC_gsindex_1_monQ_0_svdmin_1e-06":
+                     "Dirac_finite_Lx_6_Ly_4_chi_10_flux_1.0_YC_gsindex_1_svdmin_1e-06",
+                 "Kagome_infinite_Lx_2_Ly_4_chi_10_flux_0.0_gsindex_0_monQ_0_vpar_1":
+                     "Kagome_infinite_Lx_2_Ly_4_chi_10_flux_0.0_vpar_1"}
+    for name in old_names:
+        (tmp_path / name).mkdir()
+        (tmp_path / f"pklFiles_{name}").mkdir()
+        (tmp_path / f"pklFiles_{name}" / "psi.pkl").write_text(name)
+    untouched = ["chiGutz_10_flux_0.0_monQ_0_initDMRG_Random",  # not a Gutzwiller case dir
+                 "Dirac_finite_Lx_6_Ly_4_chi_10_flux_0.0_XC_monQ_20",  # already without default tags
+                 "Z2_finite_Lx_6_Ly_4_chi_10_flux_0.0_YC_gsindex_0",  # its new name is taken
+                 "Z2_finite_Lx_6_Ly_4_chi_10_flux_0.0_YC"]
+    for name in untouched:
+        (tmp_path / name).mkdir()
+
+    renamed = DropDefaultTagsFromDirNames(tmp_path)
+    assert {old.name: new.name for old, new in renamed.items()} == old_names
+    for old, new in old_names.items():
+        assert not (tmp_path / old).exists() and (tmp_path / new).is_dir()
+        assert (tmp_path / f"pklFiles_{new}" / "psi.pkl").read_text() == old
+    assert all((tmp_path / name).is_dir() for name in untouched)
 
 
 def test_gutzwiller_removed_sites_finite_only(tmp_path, monkeypatch):

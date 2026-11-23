@@ -1037,6 +1037,12 @@ def CalculateExactCMatrixForMeanFieldModel(model, model_type, gs_manifold_index,
     zero_modes = num_zero_modes > 0
     if model_type == model_type_Z2:
         assert not zero_modes, "shouldn't have zero modes in the Z2 gapped ansatz"
+    if not (zero_modes and not finite_magz):
+        # gs_manifold_index only picks the zero modes occupation (getZeroModesDict, used below), so without it a
+        # nonzero index would silently give the gs_manifold_index = 0 state under another case dir name
+        assert (gs_manifold_index == 0), \
+            (f"gs_manifold_index={gs_manifold_index} picks the zero modes occupation, but "
+             f"{'the state is magnetized' if finite_magz else 'the mean field spectrum has no zero modes'}")
 
     if finite_magz:
         assert (particle_hole), "expect particle hole for magnetized state"

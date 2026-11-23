@@ -183,7 +183,9 @@ def test_kagome_spec():
         assert abs(abs(np.cos(np.dot(points["M1"], a))) - 1) < 1e-12
 
     assert (KagomeGutzwillerCaseDirName("r/", 4, 6, 100, 0.5, "finite", 0, 0.0, 0, jastrow_nn_zz=0.1)
-            == "r/Kagome_finite_Lx_4_Ly_6_chi_100_flux_0.5_gsindex_0_monQ_0_jasNNzz_0.1/")
+            == "r/Kagome_finite_Lx_4_Ly_6_chi_100_flux_0.5_jasNNzz_0.1/")
+    assert (KagomeGutzwillerCaseDirName("r/", 4, 6, 100, 0.5, "finite", "1", 0.0, "2")
+            == "r/Kagome_finite_Lx_4_Ly_6_chi_100_flux_0.5_gsindex_1_monQ_2/")
 
 
 @pytest.mark.parametrize("geometry", ["Kagome", "YC", "XC"])

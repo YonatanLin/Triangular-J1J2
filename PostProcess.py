@@ -17,12 +17,13 @@ KAGOME_GUTZWILLER_ENERGY = "kagome_gutzwiller_energy"
 TRIANGULAR_GUTZWILLER_ENERGY = "triangular_gutzwiller_energy"
 SITE_ENERGIES = "site_energies"  # of the DMRG ground states (the Gutzwiller states: the *_gutzwiller_energy types)
 VIRTUAL_PARITY_DIR_NAMES = "virtual_parity_dir_names"  # results_dir is the parent dir of the cases
+DEFAULT_TAGS_DIR_NAMES = "default_tags_dir_names"  # results_dir is the parent dir of the cases
 SUPPORTED_POST_PROCESS_TYPES = {ENTANGLEMENT_ENTROPY, SPECIAL_POINTS_STRUCTURE_FACTOR, MAGZ,
                                 SPIN_COMPONENTS_STRUCTURE_FACTOR, DIMER_CORRELATIONS, JIANG_ANALYSIS,
                                 KAGOME_GUTZWILLER_ENERGY, TRIANGULAR_GUTZWILLER_ENERGY, SITE_ENERGIES,
-                                VIRTUAL_PARITY_DIR_NAMES}
+                                VIRTUAL_PARITY_DIR_NAMES, DEFAULT_TAGS_DIR_NAMES}
 # run once on the parent dir of the cases (one condor job), not per case
-PARENT_DIR_POST_PROCESS_TYPES = {VIRTUAL_PARITY_DIR_NAMES}
+PARENT_DIR_POST_PROCESS_TYPES = {VIRTUAL_PARITY_DIR_NAMES, DEFAULT_TAGS_DIR_NAMES}
 
 # per-case output files, which CollectPostProcessResults gathers
 EE_FILE = "EE_central_bond.txt"
@@ -46,9 +47,12 @@ DMRG_BULK_ENERGY_FILE = "bulk_energy.txt"
 DMRG_BULK_ENERGY_COLLECTED_FILE = "bulk_energy_collected.txt"
 # the J2 values of the Kagome / triangular Gutzwiller energies, as the parameter file of the overlaps runs
 J2_FILE = "J2.txt"
-# the triangular Gutzwiller case dir names (Main.GutzwillerCaseDirName): bc_MPS, Ly, geometry, helical Ly (YC<Ly>-1)
+# the triangular Gutzwiller case dir names (Main.GutzwillerCaseDirName): bc_MPS, Ly, geometry, helical Ly (YC<Ly>-1).
+# The gsindex tag is optional: the default 0 is left out since it was dropped from the names (Main.GsIndexDirTag)
 TRIANGULAR_GUTZWILLER_CASE_NAME = re.compile(r"(?:(?:Dirac|Z2)_)?(finite|infinite)_Lx_\d+_Ly_(\d+)_chi_\d+_"
-                                             r"flux_[-+0-9.e]+_(YC|XC|YC(\d+)-1)_gsindex_\d+(?:_|$)")
+                                             r"flux_[-+0-9.e]+_(YC|XC|YC(\d+)-1)(?:_gsindex_\d+)?(?:_|$)")
+KAGOME_GUTZWILLER_CASE_NAME = re.compile(r"Kagome_(finite|infinite)_Lx_\d+_Ly_(\d+)_chi_\d+_flux_[-+0-9.e]+"
+                                         r"(?:_gsindex_\d+)?(?:_|$)")
 
 
 def _normalize_results_dir(results_dir):
@@ -273,7 +277,7 @@ def _legacy_kagome_mps_lattice(psi, results_dir):
     from Main import BuildKagomeLattice, KagomeCylinderBC, LatticeOfMPSByRings
 
     name = _normalize_results_dir(results_dir).name
-    match = re.match(r"Kagome_(finite|infinite)_Lx_\d+_Ly_(\d+)_chi_\d+_flux_[-+0-9.e]+_gsindex_\d+(?:_|$)", name)
+    match = KAGOME_GUTZWILLER_CASE_NAME.match(name)
     assert match is not None, (f"{name} is not a Kagome Gutzwiller case dir name of the runs without a saved MPS "
                                f"lattice (Main.KagomeGutzwillerCaseDirName)")
     bc_MPS, Ly = match.group(1), int(match.group(2))
@@ -581,6 +585,40 @@ def AddVirtualParityToDirNames(parent_dir, psi_filename="psi_gutzwiller.pkl"):
     return renamed
 
 
+def _without_default_tags(case_name):
+    """case_name without the _gsindex_0 and _monQ_0 tags, which Main.GutzwillerCaseDirName now leaves out."""
+    return re.sub(r"_(?:gsindex|monQ)_0(?=_|$)", "", case_name)
+
+
+def DropDefaultTagsFromDirNames(parent_dir):
+    """
+    Renames the (triangular or Kagome) Gutzwiller case dirs directly under parent_dir that were run before the default
+    gs_manifold_index and monopole_Q (0) were left out of the names, to the names Main.GutzwillerCaseDirName /
+    KagomeGutzwillerCaseDirName now give them, so that e.g. the DMRG - Gutzwiller overlaps runs find them. The
+    pklFiles_ sibling is renamed with it. A case is left as is if the renamed dir (or its pklFiles_) already exists.
+    Returns {old dir: new dir} of the renamed.
+    """
+    parent_dir = _normalize_results_dir(parent_dir)
+    renamed = {}
+    for case_dir in sorted(p for p in parent_dir.iterdir() if p.is_dir() and not p.name.startswith("pklFiles_")):
+        if not (TRIANGULAR_GUTZWILLER_CASE_NAME.match(case_dir.name) or KAGOME_GUTZWILLER_CASE_NAME.match(case_dir.name)):
+            continue
+        new_dir = case_dir.with_name(_without_default_tags(case_dir.name))
+        if new_dir == case_dir:
+            continue
+        pkl_dir, new_pkl_dir = (d.with_name(f"pklFiles_{d.name}") for d in (case_dir, new_dir))
+        if new_dir.exists() or new_pkl_dir.exists():
+            print(f"skipping {case_dir.name}: {new_dir.name} already exists")
+            continue
+        case_dir.rename(new_dir)
+        if pkl_dir.exists():
+            pkl_dir.rename(new_pkl_dir)
+        _RetargetLinks([new_dir, new_pkl_dir], {case_dir.name: new_dir.name, pkl_dir.name: new_pkl_dir.name})
+        print(f"renamed {case_dir.name} -> {new_dir.name}")
+        renamed[case_dir] = new_dir
+    return renamed
+
+
 # ----------------------------------------------------------------------
 # Collecting the per-case outputs of many results dirs (run locally after the cluster jobs finished)
 # ----------------------------------------------------------------------
@@ -694,6 +732,8 @@ def PostProcessResults(results_dir, post_process_type):
         CalculateSiteEnergies(results_dir)
     elif post_process_type == VIRTUAL_PARITY_DIR_NAMES:
         AddVirtualParityToDirNames(results_dir)
+    elif post_process_type == DEFAULT_TAGS_DIR_NAMES:
+        DropDefaultTagsFromDirNames(results_dir)
     else:
         raise ValueError(
             f"Unsupported post process type: {post_process_type}. "

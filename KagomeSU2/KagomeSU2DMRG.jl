@@ -1,0 +1,312 @@
+"""
+SU(2) symmetric DMRG of the Kagome J1-J2 Heisenberg model with MPSKit / TensorKit.
+
+The lattice comes from a geometry JSON written by export_kagome_geometry.py from the tenpy lattice of the tenpy runs
+(Main.BuildKagomeLattice), so the bonds and the MPS site order are the ones of the tenpy wavefunctions.
+
+    H = sum_<ij> S_i.S_j + J2 sum_<<ij>> S_i.S_j      (J1 = 1)
+"""
+module KagomeSU2DMRG
+
+using TensorKit
+using MPSKit
+using MPSKitModels: S_exchange
+using JSON3
+using JLD2
+using LinearAlgebra
+using Printf
+
+export load_geometry, physical_space, kagome_hamiltonian, initial_mps, run_finite_dmrg, run_infinite_dmrg, mps_sector,
+       correlation_lengths,
+       bond_energies, energy_per_site
+
+# ---------------------------------------------------------------------------------------------------------------- #
+# geometry and Hamiltonian
+
+struct KagomeGeometry
+    N_sites::Int
+    bc_MPS::String
+    Lx::Int
+    Ly::Int
+    bonds_nn::Vector{Tuple{Int,Int,Float64}}   # 1-based (i, j, multiplicity); j > N_sites for infinite: later cell
+    bonds_nnn::Vector{Tuple{Int,Int,Float64}}
+    positions::Vector{Vector{Float64}}
+end
+
+function load_geometry(path::AbstractString)
+    d = JSON3.read(read(path, String))
+    to_bonds(bs) = [(Int(b[1]) + 1, Int(b[2]) + 1, Float64(b[3])) for b in bs]
+    return KagomeGeometry(d.N_sites, String(d.bc_MPS), d.Lx, d.Ly, to_bonds(d.bonds_nn), to_bonds(d.bonds_nnn),
+                          [Float64.(collect(p)) for p in d.positions])
+end
+
+physical_space() = SU2Space(1 // 2 => 1)
+
+"S_i . S_j as an SU(2) symmetric two-site operator (P ⊗ P ← P ⊗ P)"
+spin_exchange() = S_exchange(Float64, SU2Irrep; spin=1 // 2)
+
+function bond_terms(geom::KagomeGeometry, J2::Real)
+    SS = spin_exchange()
+    terms = [(i, j) => w * SS for (i, j, w) in geom.bonds_nn]
+    if J2 != 0
+        append!(terms, [(i, j) => (J2 * w) * SS for (i, j, w) in geom.bonds_nnn])
+    end
+    return terms
+end
+
+"""
+The MPO from MPSKit's generic constructor out of two-site terms. It opens a separate spin-1 channel for every bond
+crossing a cut (MPO dimension ~90 on the Lx = 2, Ly = 4 infinite cylinder, vs ~41 of tenpy); kept for checks of
+kagome_hamiltonian.
+"""
+function kagome_hamiltonian_generic(geom::KagomeGeometry, J2::Real)
+    P = physical_space()
+    terms = bond_terms(geom, J2)
+    if geom.bc_MPS == "finite"
+        return FiniteMPOHamiltonian(fill(P, geom.N_sites), terms...)
+    else
+        return InfiniteMPOHamiltonian(PeriodicVector(fill(P, geom.N_sites)), terms...)
+    end
+end
+
+"""
+{i => [(j, J_ij), ...]} the couplings of every site i (1-based, in the unit cell for infinite) to the later sites j > i
+"""
+function forward_couplings(geom::KagomeGeometry, J2::Real)
+    couplings = Dict{Int,Dict{Int,Float64}}()
+    for (bonds, J) in ((geom.bonds_nn, 1.0), (geom.bonds_nnn, Float64(J2)))
+        J == 0 && continue
+        for (i, j, w) in bonds
+            @assert j > i
+            d = get!(couplings, i, Dict{Int,Float64}())
+            d[j] = get(d, j, 0.0) + J * w
+        end
+    end
+    return Dict(i => sort(collect(d)) for (i, d) in couplings)
+end
+
+"""
+The pieces of S_i.S_j = S_left_i * S_right_j as MPO tensors with a spin-1 channel A in between (as in MPSKitModels'
+S_exchange for SU2Irrep): S_left: U ⊗ P ← P ⊗ A, S_right: A ⊗ P ← P ⊗ U, U the trivial space.
+"""
+function exchange_halves()
+    P, A, U = physical_space(), SU2Space(1 => 1), SU2Space(0 => 1)
+    spin = 1 // 2
+    S_left = ones(Float64, U ⊗ P ← P ⊗ A)
+    S_right = -(spin^2 + spin) * ones(Float64, A ⊗ P ← P ⊗ U)
+    return S_left, S_right
+end
+
+"""
+The Heisenberg MPO as a finite state machine with one spin-1 channel per site i that still has couplings to sites
+beyond the cut (as tenpy builds it): opened at i with S_i, carried by identities, closed with J_ij S_j at every
+partner j. Levels: 1 = nothing yet, end = complete.
+"""
+function kagome_hamiltonian(geom::KagomeGeometry, J2::Real)
+    S_left, S_right = exchange_halves()
+    couplings = forward_couplings(geom, J2)
+    N = geom.N_sites
+    last_partner = Dict(i => cs[end][1] for (i, cs) in couplings)
+    T = Union{Missing,Float64,typeof(S_left),typeof(S_right)}
+
+    if geom.bc_MPS == "finite"
+        # channels open across cut c (between sites c and c + 1): sources i <= c < last partner of i
+        open_at(c) = sort([i for (i, jmax) in last_partner if i <= c < jmax])
+        Ws = Matrix{T}[]
+        for m in 1:N
+            left, right = open_at(m - 1), open_at(m)
+            nl, nr = length(left) + 2, length(right) + 2
+            W = Matrix{T}(missing, nl, nr)
+            W[1, 1] = 1.0
+            W[nl, nr] = 1.0
+            haskey(last_partner, m) && (W[1, 1 + findfirst(==(m), right)] = S_left)
+            for (a, i) in enumerate(left)
+                J = Dict(couplings[i])
+                haskey(J, m) && (W[1 + a, nr] = J[m] * S_right)
+                b = findfirst(==(i), right)
+                isnothing(b) || (W[1 + a, 1 + b] = 1.0)
+            end
+            push!(Ws, W)
+        end
+        # the boundary levels: only "nothing yet" on the left, only "complete" on the right
+        Ws[1] = Ws[1][1:1, :]
+        Ws[end] = Ws[end][:, end:end]
+        return FiniteMPOHamiltonian(Ws)
+    else
+        # one level per source site i (level 1 + i), carried over the sites i + 1, ..., last partner of i (mod N);
+        # the bonds have range < N, so a level is never needed by two copies of its source at once
+        @assert all(jmax - i < N for (i, jmax) in last_partner) "bonds longer than the unit cell"
+        nlvl = N + 2
+        Ws = [Matrix{T}(missing, nlvl, nlvl) for _ in 1:N]
+        for W in Ws
+            W[1, 1] = 1.0
+            W[nlvl, nlvl] = 1.0
+        end
+        # the channels are carried by explicit identity tensors rather than the scalar 1: for a channel wrapping
+        # around the unit cell, MPSKit's deduction of the virtual spaces otherwise meets a scalar with both spaces
+        # still unknown (TypeError: non-boolean (Missing) used in boolean context)
+        A, P = SU2Space(1 => 1), physical_space()
+        carry = permute(id(A ⊗ P), ((1, 2), (4, 3)))  # A ⊗ P ← P ⊗ A
+        for (i, cs) in couplings
+            Ws[i][1, 1 + i] = S_left
+            J = Dict(cs)
+            for m in (i + 1):last_partner[i]
+                mm = mod1(m, N)
+                haskey(J, m) && (Ws[mm][1 + i, nlvl] = J[m] * S_right)
+                m < last_partner[i] && (Ws[mm][1 + i, 1 + i] = carry)
+            end
+        end
+        return InfiniteMPOHamiltonian(Ws)
+    end
+end
+
+# ---------------------------------------------------------------------------------------------------------------- #
+# initial states
+
+"""
+The SU(2) virtual space with D0 multiplets of each spin up to jmax, of integer (half_integer = false) or half integer
+spins. On a chain of spin-1/2 sites the virtual spins alternate between integer and half integer.
+"""
+function virtual_space(D0::Int, jmax, half_integer::Bool)
+    js = half_integer ? (1 // 2:1:jmax) : (0:1:jmax)
+    return SU2Space((j => D0 for j in js)...)
+end
+
+"""
+A random real MPS. Finite: the total spin 0 (N_sites even) sector. Infinite: `sector` selects whether the virtual
+spins of the bond between unit cells (left of site 1, MPSKit's bond 0, the bond of entanglement_spectrum(ψ)) are
+integer (0) or half integer (1); the two are distinct sectors of a spin-1/2 iMPS with an even unit cell (on a gapped
+spin liquid cylinder, the sectors without / with a spinon at the cut).
+"""
+function initial_mps(geom::KagomeGeometry; D0::Int=4, jmax=2, sector::Int=0)
+    P = physical_space()
+    N = geom.N_sites
+    if geom.bc_MPS == "finite"
+        Vmax = SU2Space((j => D0 for j in 0 // 2:1 // 2:jmax)...)
+        return FiniteMPS(rand, Float64, N, P, Vmax)
+    else
+        @assert iseven(N) "the infinite unit cell must have an even number of spin-1/2 sites"
+        # MPSKit: Vs[i] is the virtual space right of site i, so Vs[N] is the bond left of site 1
+        half_integer(i) = isodd(i + sector)
+        Vs = [virtual_space(D0, jmax + (half_integer(i) ? 1 // 2 : 0), half_integer(i)) for i in 1:N]
+        return InfiniteMPS(rand, Float64, fill(P, N), Vs)
+    end
+end
+
+"the sector of an infinite MPS: 0 / 1 for integer / half integer spins on the bond left of site 1"
+function mps_sector(ψ::InfiniteMPS)
+    js = [c.j for c in sectors(left_virtualspace(ψ, 1))]
+    @assert all(isinteger, js) || all(!isinteger, js)
+    return all(isinteger, js) ? 0 : 1
+end
+
+"""
+correlation lengths of the spin-0 (dimers, energy) and spin-1 (spin) sectors of the transfer matrix, in units of
+sites as tenpy's MPS.correlation_length (MPSKit's are in unit cells); tenpy's (Sz = 0 sector) is the larger of the two
+"""
+function correlation_lengths(ψ::InfiniteMPS)
+    L = length(ψ)
+    return (S0=L * correlation_length(ψ; sector=SU2Irrep(0)), S1=L * correlation_length(ψ; sector=SU2Irrep(1)))
+end
+
+# ---------------------------------------------------------------------------------------------------------------- #
+# observables
+
+"⟨S_i.S_j⟩ of every bond in bonds"
+function bond_energies(ψ, bonds)
+    SS = spin_exchange()
+    return [real(expectation_value(ψ, (i, j) => SS)) for (i, j, _) in bonds]
+end
+
+function energy_per_site(ψ, geom::KagomeGeometry, J2::Real)
+    e_nn = bond_energies(ψ, geom.bonds_nn)
+    e_nnn = bond_energies(ψ, geom.bonds_nnn)
+    w_nn = [b[3] for b in geom.bonds_nn]
+    w_nnn = [b[3] for b in geom.bonds_nnn]
+    return (sum(w_nn .* e_nn) + J2 * sum(w_nnn .* e_nnn)) / geom.N_sites, e_nn, e_nnn
+end
+
+"""
+energy per site from the MPO; for an infinite MPS MPSKit gives the energy of each site of the unit cell (each
+bond assigned to one of its sites), summed here over the unit cell
+"""
+function energy_per_site_mpo(ψ, H, geom::KagomeGeometry)
+    return real(sum(expectation_value(ψ, H))) / geom.N_sites
+end
+
+"multiplets (SU(2) bond dimension) and U(1) equivalent dimension of each virtual bond"
+function bond_dimensions(ψ)
+    Vs = [left_virtualspace(ψ, i) for i in 1:length(ψ)]
+    return [sum(dim(V, c) for c in sectors(V)) for V in Vs], [dim(V) for V in Vs]
+end
+
+# ---------------------------------------------------------------------------------------------------------------- #
+# DMRG drivers
+
+"""
+Finite DMRG2 with an increasing list of bond dimensions D_list (U(1) equivalent, see truncation); returns ψ and a
+log of (D, E per site, ...) per stage. log: the stages of an earlier run to append to (when resuming); on_stage(ψ, log)
+is called after every stage (checkpoints).
+"""
+function run_finite_dmrg(geom::KagomeGeometry, J2::Real; D_list=[50, 100, 200], svd_min=1e-7, sweeps_per_D=4,
+                         tol=1e-9, ψ0=nothing, verbosity=1, log=[], on_stage=nothing)
+    H = kagome_hamiltonian(geom, J2)
+    ψ = isnothing(ψ0) ? initial_mps(geom) : ψ0
+    for D in D_list
+        alg = DMRG2(; trscheme=truncation(D, svd_min), maxiter=sweeps_per_D, tol=tol,
+                    verbosity=verbosity)
+        t = @elapsed ψ, envs, δ = find_groundstate(ψ, H, alg)
+        E = real(expectation_value(ψ, H, envs)) / geom.N_sites
+        Dmult, Du1 = bond_dimensions(ψ)
+        mem = maxrss_MB()
+        @printf("D = %d: E/N = %.12f, max bond: %d multiplets (%d U(1) states), δ = %.2e, %.0f s, max RSS %.0f MB\n",
+                D, E, maximum(Dmult), maximum(Du1), δ, t, mem)
+        flush(stdout)
+        push!(log, (D=D, E=E, Dmult=maximum(Dmult), DU1=maximum(Du1), delta=δ, time=t, maxrss_MB=mem))
+        isnothing(on_stage) || on_stage(ψ, log)
+    end
+    return ψ, log
+end
+
+"""
+Infinite DMRG2 (IDMRG2), then optionally VUMPS at fixed bond dimension, with an increasing list of bond dimensions
+D_list (U(1) equivalent, see truncation). sector: see initial_mps. log, on_stage: see run_finite_dmrg.
+"""
+function run_infinite_dmrg(geom::KagomeGeometry, J2::Real; D_list=[50, 100, 200], svd_min=1e-7, iters_per_D=10,
+                           tol=1e-8, sector::Int=0, ψ0=nothing, vumps=false, verbosity=1, log=[],
+                           on_stage=nothing)
+    H = kagome_hamiltonian(geom, J2)
+    ψ = isnothing(ψ0) ? initial_mps(geom; sector=sector) : ψ0
+    for D in D_list
+        alg = IDMRG2(; trscheme=truncation(D, svd_min), maxiter=iters_per_D, tol=tol,
+                     verbosity=verbosity)
+        t = @elapsed begin
+            ψ, envs, δ = find_groundstate(ψ, H, alg)
+            if vumps
+                ψ, envs, δ = find_groundstate(ψ, H, VUMPS(; maxiter=50, tol=tol, verbosity=verbosity))
+            end
+        end
+        E = energy_per_site_mpo(ψ, H, geom)
+        Dmult, Du1 = bond_dimensions(ψ)
+        ξ = correlation_lengths(ψ)
+        mem = maxrss_MB()
+        @printf("D = %d: E/N = %.12f, max bond: %d multiplets (%d U(1) states), ξ(S=0) = %.3f, ξ(S=1) = %.3f sites, δ = %.2e, %.0f s, max RSS %.0f MB\n",
+                D, E, maximum(Dmult), maximum(Du1), ξ.S0, ξ.S1, δ, t, mem)
+        flush(stdout)
+        push!(log, (D=D, E=E, Dmult=maximum(Dmult), DU1=maximum(Du1), xi_S0=ξ.S0, xi_S1=ξ.S1, delta=δ, time=t,
+                    maxrss_MB=mem))
+        isnothing(on_stage) || on_stage(ψ, log)
+    end
+    return ψ, log
+end
+
+"peak resident memory of the process so far, MB"
+maxrss_MB() = Sys.maxrss() / 2^20
+
+"""
+truncation to a bond dimension of at most D U(1) equivalent states (TensorKit's truncrank weighs each multiplet by its
+dimension 2j+1, so D is comparable to tenpy's chi_max) and Schmidt values above svd_min (tenpy's svd_min)
+"""
+truncation(D, svd_min) = truncrank(D) & trunctol(; atol=svd_min)
+
+end # module

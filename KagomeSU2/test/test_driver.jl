@@ -1,0 +1,72 @@
+# the command line driver run_kagome_su2.jl: outputs, checkpoints after every stage, resuming, --fresh, --init
+include(joinpath(@__DIR__, "common.jl"))
+isdefined(Main, :load_checkpoint) || include(joinpath(@__DIR__, "..", "run_kagome_su2.jl"))
+using JLD2, JSON3
+
+read_results(dir) = JSON3.read(read(joinpath(dir, "results.json"), String))
+stage_Ds(r) = [s.D for s in r.stages]
+
+@testset "driver options" begin
+    opts = parse_args(["g.json", "-0.02", "out", "--D", "100,200", "--iters", "3", "--sector", "1", "--vumps",
+                       "--svd_min", "1e-9", "--block_threads"])
+    @test opts["D"] == [100, 200] && opts["iters"] == 3 && opts["sector"] == 1 && opts["svd_min"] == 1e-9
+    @test opts["vumps"] && opts["block_threads"] && !opts["fresh"] && opts["J2"] == -0.02
+    @test_throws ErrorException parse_args(["g.json", "0", "out", "--bogus", "1"])
+end
+
+@testset "driver: finite run, checkpoints and resume" begin
+    finite = geometry_path("kagome_finite_Lx2_Ly2.json")
+    mktempdir() do dir
+        out = joinpath(dir, "finite")
+        main([finite, "0.1", out, "--D", "16,32", "--iters", "2"])
+        r1 = read_results(out)
+        @test r1.status == "done"
+        @test stage_Ds(r1) == [16, 32]
+        @test length(r1.SS_nn) == length(r1.bonds_nn) == 20 && length(r1.SS_nnn) == length(r1.bonds_nnn) == 16
+        @test r1.E_per_site ≈ r1.stages[end].E atol = 1e-8  # from the bonds and from the MPO
+        @test JLD2.load(joinpath(out, "psi.jld2"), "psi") isa FiniteMPS
+        @test !any(endswith(".tmp"), readdir(out))
+
+        # a longer D list continuing the finished one: only D = 48 runs
+        main([finite, "0.1", out, "--D", "16,32,48", "--iters", "2"])
+        r2 = read_results(out)
+        @test stage_Ds(r2) == [16, 32, 48]
+        @test r2.stages[1] == r1.stages[1] && r2.stages[2] == r1.stages[2]
+        @test r2.stages[3].E <= r2.stages[2].E + 1e-10
+
+        # a D list that doesn't continue the checkpoint: starts over
+        main([finite, "0.1", out, "--D", "24", "--iters", "2"])
+        r3 = read_results(out)
+        @test stage_Ds(r3) == [24]
+
+        # all stages done: nothing runs again, unless --fresh
+        main([finite, "0.1", out, "--D", "24", "--iters", "2"])
+        @test read_results(out).stages == r3.stages
+        main([finite, "0.1", out, "--D", "24", "--iters", "2", "--fresh"])
+        r5 = read_results(out)
+        @test stage_Ds(r5) == [24] && r5.stages[1].time != r3.stages[1].time
+    end
+end
+
+@testset "driver: infinite run, sector and --init" begin
+    infinite = geometry_path("kagome_infinite_Lx2_Ly4.json")
+    mktempdir() do dir
+        out = joinpath(dir, "infinite")
+        main([infinite, "-0.02", out, "--D", "8,16", "--iters", "1", "--sector", "1"])
+        r = read_results(out)
+        @test r.status == "done" && stage_Ds(r) == [8, 16]
+        @test r.sector == 1
+        @test all(isodd(parse(Int, string(k))) for k in keys(r.entanglement_spectrum_bond0))
+        @test r.correlation_lengths_sites.S0 > 0 && r.correlation_lengths_sites.S1 > 0
+        @test length(r.SS_nn) == 48 && length(r.SS_nnn) == 48
+        @test r.E_per_site ≈ r.stages[end].E atol = 1e-8
+        ψ = JLD2.load(joinpath(out, "psi.jld2"), "psi")
+        @test ψ isa InfiniteMPS && mps_sector(ψ) == 1
+
+        # a new run from that state keeps its sector (not the --sector default 0)
+        out_init = joinpath(dir, "from_init")
+        main([infinite, "-0.02", out_init, "--D", "24", "--iters", "1", "--init", joinpath(out, "psi.jld2")])
+        r_init = read_results(out_init)
+        @test stage_Ds(r_init) == [24] && r_init.sector == 1
+    end
+end

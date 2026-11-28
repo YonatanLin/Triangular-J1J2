@@ -1,0 +1,150 @@
+# SU(2) symmetric DMRG of the Kagome J1-J2 model, from the command line:
+#
+#   julia --project=<KagomeSU2 dir> run_kagome_su2.jl <geometry.json> <J2> <out_dir> [options]
+#
+# options:
+#   --D 500,1000,2000     bond dimensions (U(1) equivalent states, as tenpy's chi_max), one DMRG stage each
+#   --svd_min 1e-7        Schmidt value cutoff
+#   --iters 10            (i)DMRG sweeps per stage
+#   --tol 1e-8            convergence tolerance
+#   --sector 0            infinite only: 0 / 1 for integer / half integer spins on the bond left of site 1
+#   --vumps               infinite only: VUMPS after every IDMRG2 stage
+#   --init <psi.jld2>     initial state from an earlier run (its psi.jld2)
+#   --blas_threads n      BLAS threads (default: the julia threads, julia -t n)
+#   --block_threads       loop over the SU(2) blocks of each tensor with the julia threads (TensorKit blockscheduler)
+#   --fresh               start over even if out_dir has a checkpoint
+#
+# writes to out_dir: psi.jld2 (the MPS), results.json (energies per stage, bond dimensions, nn / nnn bond energies
+# <S_i.S_j>, entanglement spectrum per SU(2) sector at bond 0 (left of site 1), sector, correlation lengths).
+# Both are written after every stage (results.json with "status": "running"; the bond energies only at the end), and a
+# rerun with the same out_dir continues from the last finished stage, skipping the leading D values already done.
+
+isdefined(Main, :KagomeSU2DMRG) || include(joinpath(@__DIR__, "KagomeSU2DMRG.jl"))
+using .KagomeSU2DMRG
+using MPSKit, TensorKit
+using JLD2, JSON3
+using LinearAlgebra: BLAS
+
+function parse_args(args)
+    @assert length(args) >= 3 "usage: run_kagome_su2.jl <geometry.json> <J2> <out_dir> [options]"
+    opts = Dict{String,Any}("geometry" => args[1], "J2" => parse(Float64, args[2]), "out_dir" => args[3],
+                            "D" => [500, 1000, 2000], "svd_min" => 1e-7, "iters" => 10, "tol" => 1e-8,
+                            "sector" => 0, "vumps" => false, "init" => nothing,
+                            "blas_threads" => Threads.nthreads(), "block_threads" => false, "fresh" => false)
+    i = 4
+    while i <= length(args)
+        key = lstrip(args[i], '-')
+        if key in ("vumps", "block_threads", "fresh")
+            opts[key] = true
+            i += 1
+            continue
+        end
+        val = args[i+1]
+        opts[key] = key == "D" ? parse.(Int, split(val, ",")) :
+                    key in ("svd_min", "tol") ? parse(Float64, val) :
+                    key in ("iters", "sector", "blas_threads") ? parse(Int, val) :
+                    key == "init" ? val : error("unknown option $(args[i])")
+        i += 2
+    end
+    return opts
+end
+
+"entanglement spectrum at bond 0: {\"2j\": [Schmidt values]}"
+function schmidt_spectrum(ψ)
+    spec = entanglement_spectrum(ψ)
+    return Dict(string(Int(2 * c.j)) => collect(real.(v)) for (c, v) in pairs(spec))
+end
+
+"writes data to path through a temporary file, so a job killed while writing leaves the previous checkpoint"
+function write_atomic(write_to, path)
+    tmp = path * ".tmp"
+    write_to(tmp)
+    mv(tmp, path; force=true)
+end
+
+function save_psi(ψ, out_dir)
+    write_atomic(tmp -> jldsave(tmp; psi=ψ), joinpath(out_dir, "psi.jld2"))
+end
+
+function save_results(results, out_dir)
+    write_atomic(tmp -> open(f -> JSON3.pretty(f, results), tmp, "w"), joinpath(out_dir, "results.json"))
+end
+
+"""
+the checkpoint in out_dir, if its stages are the leading stages of D_list: (ψ, stages); else (nothing, [])
+"""
+function load_checkpoint(out_dir, D_list)
+    psi_path, results_path = joinpath(out_dir, "psi.jld2"), joinpath(out_dir, "results.json")
+    (isfile(psi_path) && isfile(results_path)) || return nothing, Any[]
+    stages = Any[Dict{String,Any}(string(k) => v for (k, v) in pairs(stage))
+              for stage in JSON3.read(read(results_path, String)).stages]
+    done_D = [stage["D"] for stage in stages]
+    if isempty(stages) || length(done_D) > length(D_list) || done_D != D_list[1:length(done_D)]
+        println("checkpoint in $out_dir has stages D = $done_D, not leading stages of D = $D_list: ignored")
+        return nothing, Any[]
+    end
+    println("continuing from the checkpoint in $out_dir after stages D = $done_D")
+    return JLD2.load(psi_path, "psi"), stages
+end
+
+function main(args)
+    opts = parse_args(args)
+    geom = load_geometry(opts["geometry"])
+    J2 = opts["J2"]
+    out_dir = opts["out_dir"]
+    mkpath(out_dir)
+    BLAS.set_num_threads(opts["blas_threads"])
+    println("Kagome J1-J2 SU(2) DMRG: $(geom.bc_MPS), Lx = $(geom.Lx), Ly = $(geom.Ly), $(geom.N_sites) sites, ",
+            "J2 = $J2, D = $(opts["D"])")
+    println("julia threads: $(Threads.nthreads()), BLAS threads: $(BLAS.get_num_threads()), ",
+            "block threads: $(opts["block_threads"])")
+    flush(stdout)
+
+    ψ0, stages = opts["fresh"] ? (nothing, Any[]) : load_checkpoint(out_dir, opts["D"])
+    if isnothing(ψ0) && !isnothing(opts["init"])
+        ψ0 = JLD2.load(opts["init"], "psi")
+    end
+    D_todo = opts["D"][length(stages)+1:end]
+    infinite = geom.bc_MPS == "infinite"
+    base_results() = Dict{String,Any}("options" => opts, "geometry_bc_MPS" => geom.bc_MPS)
+
+    function checkpoint(ψ, log)
+        save_psi(ψ, out_dir)
+        results = base_results()
+        results["status"] = "running"
+        results["stages"] = log
+        results["E_per_site"] = log[end] isa AbstractDict ? log[end]["E"] : log[end].E
+        if infinite
+            results["entanglement_spectrum_bond0"] = schmidt_spectrum(ψ)
+            results["sector"] = mps_sector(ψ)
+        end
+        save_results(results, out_dir)
+    end
+
+    run() = if !infinite
+        run_finite_dmrg(geom, J2; D_list=D_todo, svd_min=opts["svd_min"], sweeps_per_D=opts["iters"],
+                        tol=opts["tol"], ψ0=ψ0, log=stages, on_stage=checkpoint)
+    else
+        run_infinite_dmrg(geom, J2; D_list=D_todo, svd_min=opts["svd_min"], iters_per_D=opts["iters"],
+                          tol=opts["tol"], sector=opts["sector"], ψ0=ψ0, vumps=opts["vumps"], log=stages,
+                          on_stage=checkpoint)
+    end
+    ψ, log = opts["block_threads"] ? TensorKit.with_blockscheduler(run) : run()
+
+    E, e_nn, e_nnn = energy_per_site(ψ, geom, J2)
+    save_psi(ψ, out_dir)
+    results = base_results()
+    merge!(results, Dict("status" => "done", "E_per_site" => E, "stages" => log,
+                         "bonds_nn" => [[i - 1, j - 1] for (i, j, _) in geom.bonds_nn], "SS_nn" => e_nn,
+                         "bonds_nnn" => [[i - 1, j - 1] for (i, j, _) in geom.bonds_nnn], "SS_nnn" => e_nnn,
+                         "entanglement_spectrum_bond0" => infinite ? schmidt_spectrum(ψ) : nothing,
+                         "sector" => infinite ? mps_sector(ψ) : nothing,
+                         "correlation_lengths_sites" => infinite ? correlation_lengths(ψ) : nothing))
+    save_results(results, out_dir)
+    println("E per site: $E")
+end
+
+# run from the command line (the tests include this file and call main themselves)
+if abspath(PROGRAM_FILE) == @__FILE__
+    main(ARGS)
+end

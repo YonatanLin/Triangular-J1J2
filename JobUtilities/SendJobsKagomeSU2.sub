@@ -1,0 +1,21 @@
+# SU(2) DMRG of the Kagome J1J2 model (KagomeSU2, julia), one job per line of the cases file written by
+# CreateKagomeSU2Input.py (its mem_MB column is the memory request of each job). Submit from root_dir.
+executable = /srv01/technion/yonlin/scripts/Triangular-J1J2/JobUtilities/RunKagomeSU2.sh
+cpus = 16
+arguments = $(case_folder)/geometry.json $(J2) $(sector) $(D_list) $(iters) $(svd_min) $(init) $(cpus) $(mem_MB) $(case_folder)
+root_dir = /storage/ph_keselman/yonlin/TriangularJ1J2
+case_folder = $(root_dir)/$(case_folder_name)
+log_name = run
+
+log = $(case_folder)/$(log_name).log
+output = $(case_folder)/$(log_name).out
+error = $(case_folder)/$(log_name).err
+
+request_cpus = $(cpus)
+request_memory = $(mem_MB)
+
+Initialdir = $(case_folder)
+universe = vanilla
+input_file = $(root_dir)/kagome_su2_condor_cases.txt
+
+queue J2, sector, D_list, iters, svd_min, init, mem_MB, case_folder_name from $(input_file)

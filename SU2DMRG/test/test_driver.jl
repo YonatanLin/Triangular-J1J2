@@ -1,10 +1,11 @@
-# the command line driver run_kagome_su2.jl: outputs, checkpoints after every stage, resuming, --fresh, --init
+# the command line driver run_su2_dmrg.jl: outputs, checkpoints after every stage, resuming, --fresh, --init
 include(joinpath(@__DIR__, "common.jl"))
-isdefined(Main, :load_checkpoint) || include(joinpath(@__DIR__, "..", "run_kagome_su2.jl"))
+isdefined(Main, :load_checkpoint) || include(joinpath(@__DIR__, "..", "run_su2_dmrg.jl"))
 using JLD2, JSON3
 
 read_results(dir) = JSON3.read(read(joinpath(dir, "results.json"), String))
 stage_Ds(r) = [s.D for s in r.stages]
+Random.seed!(20261128)  # the random initial states
 
 @testset "driver options" begin
     opts = parse_args(["g.json", "-0.02", "out", "--D", "100,200", "--iters", "3", "--sector", "1", "--vumps",
@@ -68,5 +69,25 @@ end
         main([infinite, "-0.02", out_init, "--D", "24", "--iters", "1", "--init", joinpath(out, "psi.jld2")])
         r_init = read_results(out_init)
         @test stage_Ds(r_init) == [24] && r_init.sector == 1
+    end
+end
+
+@testset "driver: triangular lattice" begin
+    mktempdir() do dir
+        # YC6 with a one column unit cell: bonds up to ~3 unit cells long
+        out = joinpath(dir, "yc6")
+        main([geometry_path("triangular_YC_infinite_Lx1_Ly6.json"), "0.125", out, "--D", "8,16", "--iters", "1"])
+        r = read_results(out)
+        @test r.status == "done" && r.lattice == "YC" && r.sector == 0
+        @test length(r.SS_nn) == 18 && length(r.SS_nnn) == 18
+        # bonds vs MPO on an unconverged iMPS (one sweep, AL C = C AR only up to the IDMRG2 error)
+        @test r.E_per_site ≈ r.stages[end].E atol = 1e-6
+
+        # a finite YC cylinder with the edge sites removed
+        out = joinpath(dir, "yc_rm_edges")
+        main([geometry_path("triangular_YC_finite_Lx3_Ly4_rm_edges.json"), "0.125", out, "--D", "32", "--iters", "2"])
+        r = read_results(out)
+        @test r.status == "done" && r.lattice == "YC"
+        @test r.E_per_site * 10 ≈ -4.612917526539 atol = 1e-6  # exact diagonalization, see test_ed.jl
     end
 end

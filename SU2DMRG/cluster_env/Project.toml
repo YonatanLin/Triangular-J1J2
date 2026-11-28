@@ -1,4 +1,4 @@
-# The julia environment of the SU(2) Kagome DMRG on the cluster (julia 1.10), used by JobUtilities/RunKagomeSU2.sh.
+# The julia environment of the SU(2) DMRG (SU2DMRG) on the cluster (julia 1.10), used by JobUtilities/RunSU2DMRG.sh.
 # Same packages as ../Project.toml, with the versions tested locally as lower bounds (compat "x.y.z" allows the
 # patch releases of x.y). To install (cluster admin, into the shared depot), from this directory:
 #   julia --project=. -e "using Pkg; Pkg.instantiate(); Pkg.precompile()"

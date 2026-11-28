@@ -1,4 +1,5 @@
 {
+ "lattice": "Kagome",
  "N_sites": 24,
  "bc_MPS": "finite",
  "Lx": 4,
@@ -7,6 +8,7 @@
   "open",
   "periodic"
  ],
+ "remove_sites": null,
  "bonds_nn": [
   [
    0,

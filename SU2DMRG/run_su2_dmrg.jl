@@ -1,6 +1,7 @@
-# SU(2) symmetric DMRG of the Kagome J1-J2 model, from the command line:
+# SU(2) symmetric DMRG of the J1-J2 model (Kagome / triangular, from the geometry file of export_geometry.py), from
+# the command line:
 #
-#   julia --project=<KagomeSU2 dir> run_kagome_su2.jl <geometry.json> <J2> <out_dir> [options]
+#   julia --project=<SU2DMRG dir> run_su2_dmrg.jl <geometry.json> <J2> <out_dir> [options]
 #
 # options:
 #   --D 500,1000,2000     bond dimensions (U(1) equivalent states, as tenpy's chi_max), one DMRG stage each
@@ -19,14 +20,14 @@
 # Both are written after every stage (results.json with "status": "running"; the bond energies only at the end), and a
 # rerun with the same out_dir continues from the last finished stage, skipping the leading D values already done.
 
-isdefined(Main, :KagomeSU2DMRG) || include(joinpath(@__DIR__, "KagomeSU2DMRG.jl"))
-using .KagomeSU2DMRG
+isdefined(Main, :SU2DMRG) || include(joinpath(@__DIR__, "SU2DMRG.jl"))
+using .SU2DMRG
 using MPSKit, TensorKit
 using JLD2, JSON3
 using LinearAlgebra: BLAS
 
 function parse_args(args)
-    @assert length(args) >= 3 "usage: run_kagome_su2.jl <geometry.json> <J2> <out_dir> [options]"
+    @assert length(args) >= 3 "usage: run_su2_dmrg.jl <geometry.json> <J2> <out_dir> [options]"
     opts = Dict{String,Any}("geometry" => args[1], "J2" => parse(Float64, args[2]), "out_dir" => args[3],
                             "D" => [500, 1000, 2000], "svd_min" => 1e-7, "iters" => 10, "tol" => 1e-8,
                             "sector" => 0, "vumps" => false, "init" => nothing,
@@ -94,7 +95,7 @@ function main(args)
     out_dir = opts["out_dir"]
     mkpath(out_dir)
     BLAS.set_num_threads(opts["blas_threads"])
-    println("Kagome J1-J2 SU(2) DMRG: $(geom.bc_MPS), Lx = $(geom.Lx), Ly = $(geom.Ly), $(geom.N_sites) sites, ",
+    println("$(geom.lattice) J1-J2 SU(2) DMRG: $(geom.bc_MPS), Lx = $(geom.Lx), Ly = $(geom.Ly), $(geom.N_sites) sites, ",
             "J2 = $J2, D = $(opts["D"])")
     println("julia threads: $(Threads.nthreads()), BLAS threads: $(BLAS.get_num_threads()), ",
             "block threads: $(opts["block_threads"])")
@@ -106,7 +107,7 @@ function main(args)
     end
     D_todo = opts["D"][length(stages)+1:end]
     infinite = geom.bc_MPS == "infinite"
-    base_results() = Dict{String,Any}("options" => opts, "geometry_bc_MPS" => geom.bc_MPS)
+    base_results() = Dict{String,Any}("options" => opts, "lattice" => geom.lattice, "geometry_bc_MPS" => geom.bc_MPS)
 
     function checkpoint(ψ, log)
         save_psi(ψ, out_dir)

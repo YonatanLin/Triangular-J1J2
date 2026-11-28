@@ -1,0 +1,121 @@
+"""
+Case directories and the condor cases file of the SU(2) DMRG of the J1J2 model on the Kagome and triangular lattices
+(SU2DMRG, julia), sent by JobUtilities/SendJobsSU2DMRG.sub:
+
+    python CreateSU2DMRGInput.py <main_results_dir> <input_file>
+
+run from the root_dir of the .sub. The input file has the header line
+    lattice Lx Ly bc bc_MPS J2 sector D_list iters svd_min init remove_sites
+and one line per run, e.g.
+    Kagome 2 4 periodic-periodic infinite -0.02 0 500-1000-2000-4000 20 1e-7 None None
+    YC 2 6 periodic-periodic infinite 0.125 1 500-1000-2000-4000 20 1e-7 None None
+    YC 18 6 open-periodic finite 0.125 0 500-1000-2000 6 1e-7 None edges
+lattice: Kagome, or YC / XC for the triangular lattice; Lx, Ly, bc as in the tenpy runs (bc "default": open-periodic
+for finite, periodic-periodic for infinite). sector: infinite only, 0 / 1 for integer / half integer spins on the bond
+between unit cells (see SU2DMRG.initial_mps). D_list: the bond dimensions (U(1) equivalent, as tenpy's chi_max) of the
+DMRG stages, separated by "-". init: psi.jld2 of an earlier run (relative to the current directory or absolute), or
+None. remove_sites: None, or edges for a finite triangular YC cylinder (Main.ParseRemovedSites).
+
+Each case directory gets geometry.json, the lattice of the tenpy model (SU2DMRG/export_geometry.py), and the cases
+file su2_dmrg_condor_cases.txt gets the memory request of each run (SU2DMRGMemoryMB). The case directories are named as
+the tenpy ones (the lattice directory of Main.KagomeJ1J2CaseDirName / Main.TriangularGeometryDirName), with an
+SU2_... run directory.
+"""
+import os
+import shutil
+import sys
+from pathlib import Path
+
+from Main import BcDirString, RemovedSitesDisabled, TriangularGeometryDirName
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "SU2DMRG"))
+from export_geometry import LATTICES, ExportGeometry, ParseBC  # noqa: E402
+
+INPUT_HEADER = ["lattice", "Lx", "Ly", "bc", "bc_MPS", "J2", "sector", "D_list", "iters", "svd_min", "init",
+                "remove_sites"]
+CONDOR_CASES_FILENAME = "su2_dmrg_condor_cases.txt"
+
+
+def SU2DMRGMemoryMB(D_max, N_sites, bc_MPS):
+    """ memory request of a run reaching bond dimension D_max (U(1) equivalent), N_sites in the (unit cell of the)
+        MPS: julia and the compiled packages (~3.5 GB), plus the MPS, its environments and the IDMRG2 temporaries,
+        quadratic in D_max, with a margin of 1.3. The D_max^2 coefficient is a rough extrapolation from the peak
+        memory of IDMRG2 at D = 400, 800 on the 24 site unit cell of the Kagome Lx 2 Ly 4 cylinder (1.2 GB above the
+        3.4 GB of julia at D = 800, an upper bound with garbage not yet collected), likely too large at large D; check
+        the maxrss_MB of the stages in results.json of the first large D runs. RunSU2DMRG.sh passes the request to
+        julia as its heap size hint, so that the garbage collector works to stay below it. """
+    per_site_MB = 5e-5 * D_max ** 2
+    if bc_MPS == "finite":
+        per_site_MB *= 0.5
+    return int(1.3 * (3500 + per_site_MB * N_sites))
+
+
+def LatticeDirName(lattice, Lx, Ly, bc, bc_MPS, remove_sites=None):
+    """ the lattice directory of the tenpy runs, without the trailing / """
+    bc = ParseBC(bc, bc_MPS)
+    if lattice == "Kagome":
+        assert RemovedSitesDisabled(remove_sites), "remove_sites is implemented for the triangular lattice only"
+        return f"Kagome_Lx_{Lx}_Ly_{Ly}_bc_{BcDirString(bc)}"
+    return TriangularGeometryDirName(Lx, Ly, bc, lattice, remove_sites).rstrip("/")
+
+
+def SU2CaseDirName(lattice, Lx, Ly, bc, bc_MPS, J2, sector, D_max, iters, init, remove_sites=None):
+    params_dir = f"SU2_{bc_MPS}_J2_{J2}"
+    if bc_MPS == "infinite":
+        params_dir += f"_sector_{sector}"
+    params_dir += f"_D_{D_max}_iters_{iters}"
+    if init != "None":
+        params_dir += "_init_from_file"
+    return LatticeDirName(lattice, Lx, Ly, bc, bc_MPS, remove_sites) + "/" + params_dir
+
+
+def CreateSU2DMRGInput(main_results_dir, input_file):
+    with open(input_file, "r") as file:
+        lines = [line.split() for line in file if line.strip()]
+    assert lines[0] == INPUT_HEADER, f"Bad input header: got {lines[0]}, expected {INPUT_HEADER}"
+
+    geometries = {}  # lattice parameters -> (exported geometry.json, its number of sites)
+    with open(CONDOR_CASES_FILENAME, "w") as cases:
+        for tokens in lines[1:]:
+            assert len(tokens) == len(INPUT_HEADER), f"line {tokens} has {len(tokens)} tokens, " \
+                                                     f"expected {len(INPUT_HEADER)}"
+            params = dict(zip(INPUT_HEADER, tokens))
+            lattice, Lx, Ly, bc_MPS = params["lattice"], int(params["Lx"]), int(params["Ly"]), params["bc_MPS"]
+            assert lattice in LATTICES, f"bad lattice {lattice}, expected one of {LATTICES}"
+            assert bc_MPS in ("finite", "infinite"), f"bad bc_MPS {bc_MPS}"
+            bc = ParseBC(params["bc"], bc_MPS)
+            remove_sites = params["remove_sites"]
+            J2, sector, iters, svd_min = float(params["J2"]), int(params["sector"]), int(params["iters"]), \
+                float(params["svd_min"])
+            assert sector in (0, 1), f"bad sector {sector}"
+            D_list = [int(D) for D in params["D_list"].split("-")]
+            init = params["init"]
+            if init != "None":
+                init = os.path.abspath(init)
+                assert os.path.isfile(init), f"no initial state {init}"
+
+            case_folder = os.path.join(main_results_dir, SU2CaseDirName(lattice, Lx, Ly, bc, bc_MPS, J2, sector,
+                                                                         max(D_list), iters, init, remove_sites))
+            geometry_path = os.path.join(case_folder, "geometry.json")
+            key = (lattice, Lx, Ly, bc, bc_MPS, remove_sites)
+            if key not in geometries:
+                Path(case_folder).mkdir(parents=True, exist_ok=True)
+                N_sites = ExportGeometry(lattice, Lx, Ly, bc_MPS, geometry_path, bc=bc,
+                                         remove_sites=remove_sites)["N_sites"]
+                geometries[key] = (geometry_path, N_sites)
+            N_sites = geometries[key][1]
+            # spin-1/2 sites: an SU(2) iMPS needs an even unit cell, a finite singlet an even number of sites
+            assert N_sites % 2 == 0, f"{N_sites} sites in the {'unit cell' if bc_MPS == 'infinite' else 'MPS'} of " \
+                                     f"{tokens}: needs an even number (an infinite MPS: double Lx)"
+            Path(case_folder).mkdir(parents=True, exist_ok=True)
+            if geometries[key][0] != geometry_path:
+                shutil.copyfile(geometries[key][0], geometry_path)
+
+            mem_MB = SU2DMRGMemoryMB(max(D_list), N_sites, bc_MPS)
+            cases.write(" ".join([str(J2), str(sector), "-".join(str(D) for D in D_list), str(iters), str(svd_min),
+                                  init, str(mem_MB), case_folder]) + "\n")
+            print(f"{case_folder}: {N_sites} sites, D = {D_list}, memory request {mem_MB} MB")
+
+
+if __name__ == "__main__":
+    CreateSU2DMRGInput(sys.argv[1], sys.argv[2])

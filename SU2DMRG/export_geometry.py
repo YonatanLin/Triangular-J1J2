@@ -14,6 +14,9 @@ remove_sites: triangular finite only, see Main.ParseRemovedSites.
 
 JSON content:
     lattice, N_sites, bc_MPS, Lx, Ly, bc, remove_sites
+    Lx_correlations, N_sites_correlations: the lattice the spin correlations are computed on, as in the tenpy runs
+           (Main.CorrelationsLattice): the lattice itself for a finite MPS, a window of Lx_correlations columns
+           (the first N_sites_correlations MPS sites) of an infinite one
     bonds_nn, bonds_nnn: [[i, j, w], ...]  0-based MPS indices, i < j, w the number of nn / nnn bonds between i and j
            (> 1 only on narrow cylinders); H = sum_nn w S_i.S_j + J2 sum_nnn w S_i.S_j.
            bc_MPS == "infinite": i in [0, N_sites), j may be >= N_sites (a bond to a later unit cell, possibly more
@@ -31,7 +34,8 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from tenpy.networks.site import SpinHalfSite  # noqa: E402
-from Main import BuildKagomeLattice, BuildTriangularLattice, GenerateJ1J2SpinModel, RemovedSitesDisabled  # noqa: E402
+from Main import (CorrelationsLattice, GenerateJ1J2SpinModel, KagomeDMRGSpec, RemovedSitesDisabled,  # noqa: E402
+                  TriangularDMRGSpec)
 
 LATTICES = ("Kagome", "YC", "XC")
 
@@ -52,16 +56,24 @@ def ParseBC(bc, bc_MPS):
     return tuple(bc)
 
 
-def BuildLattice(lattice, Lx, Ly, bc_MPS, bc=None, remove_sites=None):
-    """ the tenpy lattice of the J1J2 runs (Sz conserving spin 1/2 sites) """
+def LatticeSpec(lattice, remove_sites=None):
+    """ the Main.DMRGLatticeSpec of the tenpy runs on lattice """
     assert lattice in LATTICES, f"bad lattice {lattice}, expected one of {LATTICES}"
-    bc = ParseBC(bc, bc_MPS)
-    site = SpinHalfSite(conserve="Sz")
     if lattice == "Kagome":
         assert RemovedSitesDisabled(remove_sites), "remove_sites is implemented for the triangular lattice only"
-        return BuildKagomeLattice(Lx, Ly, site, bc_MPS, bc=bc)
-    return BuildTriangularLattice(Lx, Ly, site, bc_MPS, bc, geometry=lattice,
-                                  remove_sites=None if RemovedSitesDisabled(remove_sites) else remove_sites)
+        return KagomeDMRGSpec()
+    return TriangularDMRGSpec(lattice, remove_sites)
+
+
+def BuildLattice(lattice, Lx, Ly, bc_MPS, bc=None, remove_sites=None):
+    """ the tenpy lattice of the J1J2 runs (Sz conserving spin 1/2 sites) """
+    return LatticeSpec(lattice, remove_sites).lattice(SpinHalfSite(conserve="Sz"), Lx, Ly, bc_MPS, ParseBC(bc, bc_MPS))
+
+
+def BuildCorrelationsLattice(lattice, Lx, Ly, bc_MPS, bc=None, remove_sites=None):
+    """ the lattice the spin correlations of the tenpy runs are computed on (Main.CorrelationsLattice) """
+    return CorrelationsLattice(LatticeSpec(lattice, remove_sites), SpinHalfSite(conserve="Sz"), Lx, Ly, bc_MPS,
+                               ParseBC(bc, bc_MPS))
 
 
 def HeisenbergBonds(model, N_sites, bc_MPS):
@@ -104,8 +116,10 @@ def ExportGeometry(lattice, Lx, Ly, bc_MPS, out_path, bc=None, remove_sites=None
     assert set(nn) <= set(full)
 
     positions = [np.asarray(lat.position(lat.mps2lat_idx(i))).tolist() for i in range(lat.N_sites)]
+    lat_corr = BuildCorrelationsLattice(lattice, Lx, Ly, bc_MPS, bc, remove_sites)
     data = {"lattice": lattice, "N_sites": int(lat.N_sites), "bc_MPS": bc_MPS, "Lx": Lx, "Ly": Ly, "bc": list(bc),
             "remove_sites": None if RemovedSitesDisabled(remove_sites) else remove_sites,
+            "Lx_correlations": int(lat_corr.Ls[0]), "N_sites_correlations": int(lat_corr.N_sites),
             "bonds_nn": [[i, j, w] for (i, j), w in sorted(nn.items())],
             "bonds_nnn": [[i, j, w] for (i, j), w in sorted(nnn.items())],
             "positions": positions}

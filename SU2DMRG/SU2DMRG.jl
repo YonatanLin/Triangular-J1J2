@@ -19,7 +19,7 @@ using LinearAlgebra
 using Printf
 
 export load_geometry, physical_space, j1j2_hamiltonian, initial_mps, run_finite_dmrg, run_infinite_dmrg, mps_sector,
-       correlation_lengths,
+       correlation_lengths, spin_correlations,
        bond_energies, energy_per_site
 
 # ---------------------------------------------------------------------------------------------------------------- #
@@ -34,6 +34,9 @@ struct Geometry
     bonds_nn::Vector{Tuple{Int,Int,Float64}}   # 1-based (i, j, multiplicity); j > N_sites for infinite: later cell
     bonds_nnn::Vector{Tuple{Int,Int,Float64}}
     positions::Vector{Vector{Float64}}
+    # the spin correlations are computed on the first N_sites_correlations MPS sites (a window of the iMPS, as in
+    # the tenpy runs, see export_geometry.py)
+    N_sites_correlations::Int
 end
 
 function load_geometry(path::AbstractString)
@@ -41,7 +44,8 @@ function load_geometry(path::AbstractString)
     to_bonds(bs) = [(Int(b[1]) + 1, Int(b[2]) + 1, Float64(b[3])) for b in bs]
     # geometry files without "lattice" are from the Kagome-only version of export_geometry.py
     return Geometry(String(get(d, :lattice, "Kagome")), d.N_sites, String(d.bc_MPS), d.Lx, d.Ly,
-                    to_bonds(d.bonds_nn), to_bonds(d.bonds_nnn), [Float64.(collect(p)) for p in d.positions])
+                    to_bonds(d.bonds_nn), to_bonds(d.bonds_nnn), [Float64.(collect(p)) for p in d.positions],
+                    get(d, :N_sites_correlations, d.N_sites))
 end
 
 physical_space() = SU2Space(1 // 2 => 1)
@@ -235,6 +239,27 @@ end
 
 # ---------------------------------------------------------------------------------------------------------------- #
 # observables
+
+"""
+⟨S_i.S_j⟩ of all pairs of the sites 1..N (an N x N matrix, ⟨S_i.S_i⟩ = 3/4), the "total" spin correlations of the
+tenpy runs (WaveFunctionProperties.CalculateSpinSpinCorrelationComponents); for an infinite MPS N may exceed its
+unit cell. One pass to the right per site i (MPSKit's correlator), O(N^2) transfer matrix steps. SU(2) symmetry:
+⟨S^a_i S^b_j⟩ = δ_ab ⟨S_i.S_j⟩ / 3.
+"""
+function spin_correlations(ψ, N::Int)
+    ψ isa FiniteMPS && @assert N <= length(ψ)
+    SS = spin_exchange()
+    C = zeros(N, N)
+    for i in 1:N
+        C[i, i] = 3 / 4
+        i < N || continue
+        js = (i + 1):N
+        for (j, c) in zip(js, correlator(ψ, SS, i, js))
+            C[i, j] = C[j, i] = real(c)
+        end
+    end
+    return C
+end
 
 "⟨S_i.S_j⟩ of every bond in bonds"
 function bond_energies(ψ, bonds)

@@ -9,7 +9,10 @@
 # The julia packages are those of the environment SU2DMRG/cluster_env (installed by the cluster admin, see its
 # Project.toml). Set JULIA to the cluster's julia if it is not on the PATH of the jobs, and JULIA_DEPOT_PATH if the
 # installed packages are not in a depot julia finds by default.
+# After julia, SU2DMRG/correlations_output.py writes the correlation outputs and figures of the tenpy runs from the
+# julia run's spin_corr_x.csv: set PYTHON to the python of the tenpy runs if it is not the python on the PATH.
 JULIA=${JULIA:-julia}
+PYTHON=${PYTHON:-python}
 # export JULIA_DEPOT_PATH=<shared depot>:$JULIA_DEPOT_PATH
 set -e
 if [ $# -ne 10 ]; then
@@ -25,6 +28,8 @@ init_opt=()
 [ "$init" != "None" ] && init_opt=(--init "$init")
 
 echo "host: $(hostname), cpus: $cpus, memory: $mem_MB MB, code: $code_dir, julia: $(command -v "$JULIA")"
-exec "$JULIA" --project="$code_dir/SU2DMRG/cluster_env" -t "$cpus" --heap-size-hint="$((mem_MB * 9 / 10))M" "$code_dir/SU2DMRG/run_su2_dmrg.jl" \
+"$JULIA" --project="$code_dir/SU2DMRG/cluster_env" -t "$cpus" --heap-size-hint="$((mem_MB * 9 / 10))M" "$code_dir/SU2DMRG/run_su2_dmrg.jl" \
     "$geometry" "$J2" "$out_dir" --D "$D_list" --iters "$iters" --svd_min "$svd_min" --sector "$sector" \
     --blas_threads "$cpus" "${init_opt[@]}"
+
+"$PYTHON" "$code_dir/SU2DMRG/correlations_output.py" "$out_dir"

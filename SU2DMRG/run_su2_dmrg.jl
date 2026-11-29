@@ -14,28 +14,34 @@
 #   --blas_threads n      BLAS threads (default: the julia threads, julia -t n)
 #   --block_threads       loop over the SU(2) blocks of each tensor with the julia threads (TensorKit blockscheduler)
 #   --fresh               start over even if out_dir has a checkpoint
+#   --no_corr             skip the spin correlations at the end
 #
 # writes to out_dir: psi.jld2 (the MPS), results.json (energies per stage, bond dimensions, nn / nnn bond energies
 # <S_i.S_j>, entanglement spectrum per SU(2) sector at bond 0 (left of site 1), sector, correlation lengths).
 # Both are written after every stage (results.json with "status": "running"; the bond energies only at the end), and a
 # rerun with the same out_dir continues from the last finished stage, skipping the leading D values already done.
+# At the end also spin_corr_x.csv: <S_i.S_j> of all pairs of the first N_sites_correlations sites of the geometry (the
+# whole lattice for finite, a window of the iMPS for infinite), in the format of the tenpy runs (np.loadtxt), from
+# which correlations_output.py makes their other correlation outputs and figures.
 
 isdefined(Main, :SU2DMRG) || include(joinpath(@__DIR__, "SU2DMRG.jl"))
 using .SU2DMRG
 using MPSKit, TensorKit
 using JLD2, JSON3
 using LinearAlgebra: BLAS
+using Printf
 
 function parse_args(args)
     @assert length(args) >= 3 "usage: run_su2_dmrg.jl <geometry.json> <J2> <out_dir> [options]"
     opts = Dict{String,Any}("geometry" => args[1], "J2" => parse(Float64, args[2]), "out_dir" => args[3],
                             "D" => [500, 1000, 2000], "svd_min" => 1e-7, "iters" => 10, "tol" => 1e-8,
                             "sector" => 0, "vumps" => false, "init" => nothing,
-                            "blas_threads" => Threads.nthreads(), "block_threads" => false, "fresh" => false)
+                            "blas_threads" => Threads.nthreads(), "block_threads" => false, "fresh" => false,
+                            "no_corr" => false)
     i = 4
     while i <= length(args)
         key = lstrip(args[i], '-')
-        if key in ("vumps", "block_threads", "fresh")
+        if key in ("vumps", "block_threads", "fresh", "no_corr")
             opts[key] = true
             i += 1
             continue
@@ -65,6 +71,17 @@ end
 
 function save_psi(ψ, out_dir)
     write_atomic(tmp -> jldsave(tmp; psi=ψ), joinpath(out_dir, "psi.jld2"))
+end
+
+"the matrix as np.savetxt writes it (np.loadtxt reads it)"
+function save_matrix(M, path)
+    write_atomic(path) do tmp
+        open(tmp, "w") do f
+            for i in axes(M, 1)
+                println(f, join((@sprintf("%.18e", x) for x in M[i, :]), " "))
+            end
+        end
+    end
 end
 
 function save_results(results, out_dir)
@@ -143,6 +160,14 @@ function main(args)
                          "correlation_lengths_sites" => infinite ? correlation_lengths(ψ) : nothing))
     save_results(results, out_dir)
     println("E per site: $E")
+
+    if !opts["no_corr"]
+        N_corr = geom.N_sites_correlations
+        t = @elapsed C = spin_correlations(ψ, N_corr)
+        save_matrix(C, joinpath(out_dir, "spin_corr_x.csv"))
+        @printf("spin correlations of %d sites: %.0f s
+", N_corr, t)
+    end
 end
 
 # run from the command line (the tests include this file and call main themselves)

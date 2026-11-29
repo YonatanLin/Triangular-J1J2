@@ -9,6 +9,8 @@
   "periodic"
  ],
  "remove_sites": null,
+ "Lx_correlations": 6,
+ "N_sites_correlations": 36,
  "bonds_nn": [
   [
    0,

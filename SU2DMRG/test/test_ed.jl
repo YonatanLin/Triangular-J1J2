@@ -26,4 +26,14 @@ const E_ED = [
     # an SU(2) MPS with a spin 0 boundary is a singlet: S_tot^2 = 3N/4 + 2 sum_{i<j} <S_i.S_j> = 0
     all_pairs = [(i, j, 1) for i in 1:N for j in (i + 1):N]
     @test 3N / 4 + 2 * sum(bond_energies(ψ, all_pairs)) ≈ 0 atol = 1e-8
+
+    # the correlation matrix of the output: symmetric, <S_i.S_i> = 3/4, rows summing to <S_i.S_tot> = 0 (a singlet),
+    # the bond energies on the bonds
+    @test geom.N_sites_correlations == N
+    C = spin_correlations(ψ, N)
+    @test size(C) == (N, N) && C == C' && all(diag(C) .== 3 / 4)
+    @test maximum(abs.(sum(C; dims=2))) < 1e-7
+    @test [C[i, j] for (i, j, _) in geom.bonds_nn] ≈ e_nn atol = 1e-10
+    @test [C[i, j] for (i, j, _) in geom.bonds_nnn] ≈ e_nnn atol = 1e-10
+    @test [C[i, j] for (i, j, _) in all_pairs] ≈ bond_energies(ψ, all_pairs) atol = 1e-10
 end

@@ -9,6 +9,7 @@ exported from the tenpy model by `export_geometry.py`, and the julia code only s
 | `SU2DMRG.jl` | the module: MPO, initial states (sectors), finite / infinite DMRG drivers, observables |
 | `run_su2_dmrg.jl` | command line driver (options in its header), checkpoints after every stage and resumes |
 | `export_geometry.py` | geometry JSON of the tenpy model (`Kagome`, `YC`, `XC`) |
+| `correlations_output.py` | the spin correlation outputs and figures of the tenpy runs, from the run's `spin_corr_x.csv` |
 | `geometries/` | the geometries of the tests (exported by `export_geometry.py`) |
 | `test/` | tests: exact diagonalization, MPO, sectors, driver (checkpoints, resume); `test/runtests.jl` runs all |
 | `../test_su2_dmrg_input.py` | tests of the geometry export, condor case files and job wrapper (pytest) |
@@ -48,7 +49,13 @@ julia --project=. -t 4 run_su2_dmrg.jl yc6.json 0.125 out --D 200,500 --iters 20
 3. `condor_submit <code>/JobUtilities/SendJobsSU2DMRG.sub` (or set `root_dir` with `JobUtilities/RunCondor.py`).
    `cpus` in the .sub sets the julia and BLAS threads.
 
-Each case directory gets `psi.jld2` and `results.json` after every stage. A job that is restarted (for example
+Each case directory gets `psi.jld2` and `results.json` after every stage. At the end the julia run writes
+`spin_corr_x.csv` (⟨S_i.S_j⟩ of all pairs, on the lattice of the tenpy runs: the whole cylinder for finite, a window
+of `Lx_correlations` columns for infinite), and `correlations_output.py` (run by `RunSU2DMRG.sh`, with `PYTHON` the
+python of the tenpy runs) writes the same correlation files and figures as the tenpy runs (`Main.J1J2CorrelationsOutput`:
+`spin_corr_k.csv`, `ks.csv`, `special_points_structure_factor.csv`, the xx / zz components, which are ⟨S_i.S_j⟩ / 3
+by SU(2) symmetry, `momentum_space_correlations.png`, `lattice.png`, `lattice.pkl`, ...). For a run done without it:
+`python <code>/SU2DMRG/correlations_output.py <case_dir>`. A job that is restarted (for example
 released after a memory hold, with more memory: `condor_qedit <id> RequestMemory <MB>; condor_release <id>`)
 continues after the last finished stage. To go on to larger D, add a run with `init` the `psi.jld2` of the finished
 one and `D_list` the new bond dimensions only.

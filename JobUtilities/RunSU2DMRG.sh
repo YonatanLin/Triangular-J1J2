@@ -2,6 +2,7 @@
 # condor executable of SendJobsSU2DMRG.sub: SU(2) DMRG of the J1J2 model, Kagome / triangular (SU2DMRG/run_su2_dmrg.jl)
 #   RunSU2DMRG.sh <geometry.json> <J2> <sector> <D_list> <iters> <svd_min> <init> <cpus> <mem_MB> <out_dir>
 # D_list: bond dimensions separated by "-" (condor splits queue items on commas), e.g. 500-1000-2000
+# svd_min: the Schmidt value cutoff, or None (the default of run_su2_dmrg.jl)
 # init: psi.jld2 of an earlier run, or None (random initial state)
 # mem_MB: the memory request of the job; 90% of it is julia's heap size hint (the garbage collector works harder near it)
 # A job that is restarted (e.g. after a memory hold) continues from the checkpoint in out_dir, see run_su2_dmrg.jl.
@@ -26,10 +27,12 @@ command -v "$JULIA" > /dev/null || { echo "no julia: $JULIA"; exit 1; }
 
 init_opt=()
 [ "$init" != "None" ] && init_opt=(--init "$init")
+svd_min_opt=()
+[ "$svd_min" != "None" ] && svd_min_opt=(--svd_min "$svd_min")
 
 echo "host: $(hostname), cpus: $cpus, memory: $mem_MB MB, code: $code_dir, julia: $(command -v "$JULIA")"
 "$JULIA" --project="$code_dir/SU2DMRG/cluster_env" -t "$cpus" --heap-size-hint="$((mem_MB * 9 / 10))M" "$code_dir/SU2DMRG/run_su2_dmrg.jl" \
-    "$geometry" "$J2" "$out_dir" --D "$D_list" --iters "$iters" --svd_min "$svd_min" --sector "$sector" \
+    "$geometry" "$J2" "$out_dir" --D "$D_list" --iters "$iters" "${svd_min_opt[@]}" --sector "$sector" \
     --blas_threads "$cpus" "${init_opt[@]}"
 
 "$PYTHON" "$code_dir/SU2DMRG/correlations_output.py" "$out_dir"

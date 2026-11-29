@@ -42,8 +42,11 @@ julia --project=. -t 4 run_su2_dmrg.jl yc6.json 0.125 out --D 200,500 --iters 20
    lattice Lx Ly bc bc_MPS J2 sector D_list iters svd_min init remove_sites
    Kagome 2 4 periodic-periodic infinite -0.02 0 500-1000-2000-4000 20 1e-7 None None
    YC 2 6 periodic-periodic infinite 0.125 1 500-1000-2000-4000 20 1e-7 None None
-   YC 18 6 open-periodic finite 0.125 0 500-1000-2000 6 1e-7 None edges
+   YC 18 6 open-periodic finite 0.125 0 500-1000-2000 6 None None edges
    ```
+   `None` takes the default: `bc` (also `default`) open-periodic for finite and periodic-periodic for infinite,
+   `svd_min` 1e-7 (the default of `run_su2_dmrg.jl`, as the tenpy runs), `init` a random initial state,
+   `remove_sites` the whole cylinder. `sector` matters only for infinite runs (0 or 1 for finite too).
    `python <code>/CreateSU2DMRGInput.py SU2DMRG_<date>/ input.txt` creates the case directories (named as the tenpy
    ones, with `geometry.json`) and `su2_dmrg_condor_cases.txt` (with the memory request of each run).
 3. `condor_submit <code>/JobUtilities/SendJobsSU2DMRG.sub` (or set `root_dir` with `JobUtilities/RunCondor.py`).

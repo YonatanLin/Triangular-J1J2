@@ -13,8 +13,9 @@ and one line per run, e.g.
 lattice: Kagome, or YC / XC for the triangular lattice; Lx, Ly, bc as in the tenpy runs (bc "default": open-periodic
 for finite, periodic-periodic for infinite). sector: infinite only, 0 / 1 for integer / half integer spins on the bond
 between unit cells (see SU2DMRG.initial_mps). D_list: the bond dimensions (U(1) equivalent, as tenpy's chi_max) of the
-DMRG stages, separated by "-". init: psi.jld2 of an earlier run (relative to the current directory or absolute), or
-None. remove_sites: None, or edges for a finite triangular YC cylinder (Main.ParseRemovedSites).
+DMRG stages, separated by "-". svd_min: the Schmidt value cutoff, or None for the default of run_su2_dmrg.jl (1e-7,
+as the tenpy runs). init: psi.jld2 of an earlier run (relative to the current directory or absolute), or None.
+remove_sites: None (the whole cylinder), or edges for a finite triangular YC cylinder (Main.ParseRemovedSites).
 
 Each case directory gets geometry.json, the lattice of the tenpy model (SU2DMRG/export_geometry.py), and the cases
 file su2_dmrg_condor_cases.txt gets the memory request of each run (SU2DMRGMemoryMB). The case directories are named as
@@ -85,8 +86,12 @@ def CreateSU2DMRGInput(main_results_dir, input_file):
             assert bc_MPS in ("finite", "infinite"), f"bad bc_MPS {bc_MPS}"
             bc = ParseBC(params["bc"], bc_MPS)
             remove_sites = params["remove_sites"]
-            J2, sector, iters, svd_min = float(params["J2"]), int(params["sector"]), int(params["iters"]), \
-                float(params["svd_min"])
+            J2, sector, iters = float(params["J2"]), int(params["sector"]), int(params["iters"])
+            # None: the default of run_su2_dmrg.jl, passed on as None (RunSU2DMRG.sh then leaves --svd_min out)
+            svd_min = params["svd_min"]
+            if svd_min != "None":
+                svd_min = float(svd_min)
+                assert svd_min >= 0, f"bad svd_min {svd_min}"
             assert sector in (0, 1), f"bad sector {sector}"
             D_list = [int(D) for D in params["D_list"].split("-")]
             init = params["init"]

@@ -161,6 +161,22 @@ def test_create_input(tmp_path, monkeypatch):
 LINE = "YC 2 4 periodic-periodic infinite 0.125 0 500 20 1e-7 None None"
 
 
+def test_create_input_defaults(tmp_path, monkeypatch):
+    # None (or default) for bc, svd_min, init and remove_sites: the defaults
+    monkeypatch.chdir(tmp_path)
+    WriteInput(tmp_path / "input.txt", ["YC 3 4 None finite 0.125 0 100-200 4 None None None",
+                                        "YC 3 4 default finite 0.125 0 100-200 4 1e-9 None edges"])
+    CreateSU2DMRGInput("SU2Runs/", "input.txt")
+    cases = [line.split() for line in (tmp_path / CONDOR_CASES_FILENAME).read_text().splitlines()]
+    # svd_min None is passed on to the job as None, which leaves it to run_su2_dmrg.jl
+    assert cases[0][4] == "None" and float(cases[1][4]) == 1e-9
+    assert cases[0][7] == os.path.join("SU2Runs/", "Lx_3_Ly_4_bc_op_YC/SU2_finite_J2_0.125_D_200_iters_4")
+    assert cases[1][7] == os.path.join("SU2Runs/", "Lx_3_Ly_4_bc_op_YC_rm_edges/SU2_finite_J2_0.125_D_200_iters_4")
+    for case, name in zip(cases, ["triangular_YC_finite_Lx3_Ly4.json", "triangular_YC_finite_Lx3_Ly4_rm_edges.json"]):
+        assert json.loads((tmp_path / case[7] / "geometry.json").read_text()) == \
+            json.loads((GEOMETRIES / name).read_text())
+
+
 @pytest.mark.parametrize("line, header", [
     (LINE, INPUT_HEADER[:-1] + ["removed"]),  # bad header
     ("YC 2 4 periodic-periodic infinite 0.125 0 500 20 1e-7 None", INPUT_HEADER),  # missing column
@@ -169,6 +185,8 @@ LINE = "YC 2 4 periodic-periodic infinite 0.125 0 500 20 1e-7 None None"
     (LINE.replace("YC", "Square"), INPUT_HEADER),  # bad lattice
     (LINE.replace("periodic-periodic", "open-twisted"), INPUT_HEADER),  # bad bc
     (LINE.replace("1e-7 None", "1e-7 missing/psi.jld2"), INPUT_HEADER),  # no initial state
+    (LINE.replace("1e-7", "small"), INPUT_HEADER),  # bad svd_min
+    (LINE.replace("1e-7", "-1e-7"), INPUT_HEADER),  # negative svd_min
     (LINE.replace("YC 2 4", "YC 1 5"), INPUT_HEADER),  # odd unit cell
     ("Kagome 4 2 open-periodic finite 0.1 0 100 4 1e-7 None edges", INPUT_HEADER),  # no site removal on Kagome
 ])
@@ -249,6 +267,13 @@ def test_wrapper_init_and_errors(tmp_path):
     _, julia_args, _ = RunWrapper(tmp_path, ["/c/geometry.json", "0.1", "0", "3000", "10", "1e-08", "/old/psi.jld2",
                                              "8", "10000", "/c"])
     assert julia_args[-2:] == ["--init", "/old/psi.jld2"]
+    # svd_min None: julia's default, no --svd_min
+    result, julia_args, _ = RunWrapper(tmp_path, ["/c/geometry.json", "0.1", "0", "3000", "10", "None", "None", "8",
+                                                  "10000", "/c"])
+    assert result.returncode == 0, result.stderr
+    assert "--svd_min" not in julia_args and "None" not in julia_args
+    assert julia_args[5:] == ["/c/geometry.json", "0.1", "/c", "--D", "3000", "--iters", "10", "--sector", "0",
+                              "--blas_threads", "8"]
     # julia failed (e.g. killed over memory): the job fails, without the correlation output
     result, julia_args, python_args = RunWrapper(tmp_path, ["/c/geometry.json", "0.1", "0", "3000", "10", "1e-08",
                                                             "None", "8", "10000", "/c"], julia_exit_code=137)

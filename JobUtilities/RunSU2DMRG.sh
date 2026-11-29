@@ -8,14 +8,14 @@
 # A job that is restarted (e.g. after a memory hold) continues from the checkpoint in out_dir, see run_su2_dmrg.jl.
 #
 # The julia packages are those of the environment SU2DMRG/cluster_env (installed by the cluster admin, see its
-# Project.toml). Set JULIA to the cluster's julia if it is not on the PATH of the jobs, and JULIA_DEPOT_PATH if the
-# installed packages are not in a depot julia finds by default.
+# Project.toml). JULIA_SETUP, the cluster's julia setup script, is sourced first (the julia on the PATH, its depot);
+# JULIA (default: julia, from the PATH after the setup) and JULIA_DEPOT_PATH can be set on top of it.
 # After julia, SU2DMRG/correlations_output.py writes the correlation outputs and figures of the tenpy runs from the
-# julia run's spin_corr_x.csv: set PYTHON to the python of the tenpy runs if it is not the python on the PATH.
+# julia run's spin_corr_x.csv, with PYTHON, the python of the tenpy runs (its conda environment).
+# All three can be overridden from the environment of the job (e.g. for tests).
+JULIA_SETUP=${JULIA_SETUP:-/Local/ph_keselman/julia-1.10.4/bin/setup.sh}
+PYTHON=${PYTHON:-/Local/ph_keselman/anaconda3/envs/tenpy/bin/python}
 JULIA=${JULIA:-julia}
-PYTHON=${PYTHON:-python}
-# export JULIA_DEPOT_PATH=<shared depot>:$JULIA_DEPOT_PATH
-set -e
 if [ $# -ne 10 ]; then
     echo "usage: $0 <geometry.json> <J2> <sector> <D_list> <iters> <svd_min> <init> <cpus> <mem_MB> <out_dir>"
     exit 1
@@ -23,14 +23,25 @@ fi
 geometry=$1; J2=$2; sector=$3; D_list=${4//-/,}; iters=$5; svd_min=$6; init=$7; cpus=$8; mem_MB=$9; out_dir=${10}
 
 code_dir=$(dirname "$(dirname "$(realpath "$0")")")
+
+# the julia setup, before set -e (a setup script isn't written for it), without this script's arguments (read above)
+if [ -f "$JULIA_SETUP" ]; then
+    set --
+    source "$JULIA_SETUP"
+else
+    echo "no julia setup script $JULIA_SETUP, using the julia on the PATH"
+fi
+set -e
+# both checked before the (long) julia run, so that a wrong path fails right away
 command -v "$JULIA" > /dev/null || { echo "no julia: $JULIA"; exit 1; }
+command -v "$PYTHON" > /dev/null || { echo "no python: $PYTHON"; exit 1; }
 
 init_opt=()
 [ "$init" != "None" ] && init_opt=(--init "$init")
 svd_min_opt=()
 [ "$svd_min" != "None" ] && svd_min_opt=(--svd_min "$svd_min")
 
-echo "host: $(hostname), cpus: $cpus, memory: $mem_MB MB, code: $code_dir, julia: $(command -v "$JULIA")"
+echo "host: $(hostname), cpus: $cpus, memory: $mem_MB MB, code: $code_dir, julia: $(command -v "$JULIA"), python: $PYTHON"
 "$JULIA" --project="$code_dir/SU2DMRG/cluster_env" -t "$cpus" --heap-size-hint="$((mem_MB * 9 / 10))M" "$code_dir/SU2DMRG/run_su2_dmrg.jl" \
     "$geometry" "$J2" "$out_dir" --D "$D_list" --iters "$iters" "${svd_min_opt[@]}" --sector "$sector" \
     --blas_threads "$cpus" "${init_opt[@]}"

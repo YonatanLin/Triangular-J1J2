@@ -234,14 +234,53 @@ def ReadArgs(path):
     return args_file.read_text().splitlines() if args_file.exists() else None
 
 
-def RunWrapper(tmp_path, args, julia_exit_code=0):
-    """ runs RunSU2DMRG.sh with a fake julia and python; returns the result and the arguments julia and python got
-        (None if not run) """
+def RunWrapper(tmp_path, args, julia_exit_code=0, env_update=None):
+    """ runs RunSU2DMRG.sh with a fake julia and python (and no julia setup script); returns the result and the
+        arguments julia and python got (None if not run). env_update: changes of the job's environment (None values
+        removed) """
     fake_julia = FakeExecutable(tmp_path / "julia", julia_exit_code)
     fake_python = FakeExecutable(tmp_path / "python")
-    env = dict(os.environ, JULIA=fake_julia.as_posix(), PYTHON=fake_python.as_posix())
+    env = dict(os.environ, JULIA=fake_julia.as_posix(), PYTHON=fake_python.as_posix(),
+               JULIA_SETUP=(tmp_path / "no_setup.sh").as_posix())
+    for key, value in (env_update or {}).items():
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = value
     result = subprocess.run([BASH, WRAPPER.as_posix()] + args, env=env, capture_output=True, text=True)
     return result, ReadArgs(fake_julia), ReadArgs(fake_python)
+
+
+def test_wrapper_cluster_paths():
+    # the julia setup script and the python of the tenpy runs on the cluster
+    wrapper = WRAPPER.read_text()
+    assert "JULIA_SETUP=${JULIA_SETUP:-/Local/ph_keselman/julia-1.10.4/bin/setup.sh}" in wrapper
+    assert "PYTHON=${PYTHON:-/Local/ph_keselman/anaconda3/envs/tenpy/bin/python}" in wrapper
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_wrapper_sources_julia_setup(tmp_path):
+    # a setup script that puts julia on the PATH (the job has no JULIA), and records the arguments it got
+    bin_dir = tmp_path / "julia_bin"
+    bin_dir.mkdir()
+    julia_on_path = FakeExecutable(bin_dir / "julia")
+    setup = tmp_path / "setup.sh"
+    # (the directory from bash itself: a windows path C:/... would break the PATH)
+    setup.write_text('echo "$#" > "$(dirname "${BASH_SOURCE[0]}")/setup_nargs.txt"\n'
+                     'export PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/julia_bin" && pwd):$PATH"\n', newline="\n")
+    args = ["/c/geometry.json", "0.1", "0", "3000", "10", "None", "None", "8", "10000", "/c"]
+    result, _, python_args = RunWrapper(tmp_path, args, env_update={"JULIA": None, "JULIA_SETUP": setup.as_posix()})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ReadArgs(julia_on_path)[5:8] == ["/c/geometry.json", "0.1", "/c"]
+    assert python_args is not None
+    # the setup script doesn't see the job's arguments
+    assert (tmp_path / "setup_nargs.txt").read_text().strip() == "0"
+
+    # no python (a wrong path): fails before the julia run
+    julia_on_path = FakeExecutable(bin_dir / "julia")
+    result, _, _ = RunWrapper(tmp_path, args, env_update={"JULIA": None, "JULIA_SETUP": setup.as_posix(),
+                                                          "PYTHON": (tmp_path / "no_python").as_posix()})
+    assert result.returncode == 1 and "no python" in result.stdout and ReadArgs(julia_on_path) is None
 
 
 @pytest.mark.skipif(BASH is None, reason="no bash")

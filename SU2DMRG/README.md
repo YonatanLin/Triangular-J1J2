@@ -34,9 +34,10 @@ julia --project=. -t 4 run_su2_dmrg.jl yc6.json 0.125 out --D 200,500 --iters 20
 ## Cluster (condor)
 
 1. Once: the cluster admin installs the packages of `cluster_env/Project.toml` (instructions in it) into a depot the
-   compute nodes see. Then check with `julia --project=SU2DMRG/cluster_env -t 4 SU2DMRG/test/runtests.jl`,
-   set `JULIA` / `JULIA_DEPOT_PATH` at the top of `JobUtilities/RunSU2DMRG.sh` if needed, and
-   `chmod +x JobUtilities/RunSU2DMRG.sh`.
+   compute nodes see. Then check with `julia --project=SU2DMRG/cluster_env -t 4 SU2DMRG/test/runtests.jl`
+   (after `source /Local/ph_keselman/julia-1.10.4/bin/setup.sh`). `JobUtilities/RunSU2DMRG.sh` sources that setup
+   script and runs the correlation output with the python of the tenpy runs
+   (`/Local/ph_keselman/anaconda3/envs/tenpy/bin/python`); change `JULIA_SETUP` / `PYTHON` at its top if they move.
 2. In the results root directory (`root_dir` of the .sub), with an input file like
    ```
    lattice Lx Ly bc bc_MPS J2 sector D_list iters svd_min init remove_sites

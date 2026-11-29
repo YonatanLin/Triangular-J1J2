@@ -17,6 +17,7 @@ LocalGutzwillerResults
 PiFluxGutzwiller_*
 TriangularJ1J2DMRG_*
 JobUtilities/*.txt
+JobUtilities/*.sh
 Z2_Topological_EE
 LocalJ1J2TriangularDMRGResults/
 MonopoleCondensateGutzwiller/

@@ -1083,8 +1083,18 @@ def SpinComponentsOutput(psi, lattice, special_bz_points, i0=None, save_full_gri
       reference_site, vs_distance:  site i0 (default: closest to the lattice center) and array (n_sites, 5):
                       site, distance from i0, <S_i0.S_j>, <SxSx>, <SzSz>, sorted by distance
     """
-    components = ("total", "xx", "longitudinal")
     corrs = CalculateSpinSpinCorrelationComponents(psi, lattice)
+    return SpinComponentsOutputFromCorrelations(corrs, lattice, special_bz_points, i0=i0,
+                                                save_full_grid=save_full_grid, n1=n1, n2=n2)
+
+
+def SpinComponentsOutputFromCorrelations(corrs, lattice, special_bz_points, i0=None, save_full_grid=True, n1=None,
+                                         n2=None):
+    """
+    SpinComponentsOutput from the correlation matrices corrs (in the format of CalculateSpinSpinCorrelationComponents,
+    the "total", "xx" and "longitudinal" ones are used) instead of an MPS, e.g. those of the SU(2) DMRG (SU2DMRG).
+    """
+    components = ("total", "xx", "longitudinal")
     corrs = {name: np.real_if_close(corrs[name], tol=1e6) for name in components}
 
     point_names = list(special_bz_points.keys())

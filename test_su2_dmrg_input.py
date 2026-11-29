@@ -7,7 +7,9 @@ its own tests are in SU2DMRG/test):
 - CreateSU2DMRGInput.py: case directory names (the lattice directories of the tenpy runs), memory requests, the cases
   file (one geometry.json per case directory, D lists with "-", absolute init paths) and the input checks.
 - The cases file, SendJobsSU2DMRG.sub and RunSU2DMRG.sh agree on the columns / arguments, and RunSU2DMRG.sh passes
-  them on to julia (run with a fake julia).
+  them on to julia, then runs correlations_output.py (run with a fake julia and python).
+- correlations_output.py: from the <S_i.S_j> matrix of a tenpy ground state, the same correlation outputs as the tenpy
+  run (Main.J1J2CorrelationsOutput) on its correlations, whose xx / zz components are <S_i.S_j> / 3 (SU(2)).
 """
 import json
 import os
@@ -16,10 +18,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from CreateSU2DMRGInput import CONDOR_CASES_FILENAME, INPUT_HEADER, CreateSU2DMRGInput, SU2CaseDirName, SU2DMRGMemoryMB
-from SU2DMRG.export_geometry import ExportGeometry
+from SU2DMRG.export_geometry import BuildCorrelationsLattice, BuildLattice, ExportGeometry
 
 CODE_DIR = Path(__file__).resolve().parent
 GEOMETRIES = CODE_DIR / "SU2DMRG" / "geometries"
@@ -64,6 +67,17 @@ def test_export_matches_validated_geometries(tmp_path, lattice, Lx, Ly, bc_MPS, 
         assert sum(w for *_, w in exported["bonds_nn"]) == z * exported["N_sites"] / 2
         assert sum(w for *_, w in exported["bonds_nnn"]) == z * exported["N_sites"] / 2
         assert all(0 <= i < exported["N_sites"] for i, _ in nn | nnn)
+        # the correlations window of the tenpy runs: whole unit cells, in the MPS order of the iMPS
+        N, Nc = exported["N_sites"], exported["N_sites_correlations"]
+        assert Nc >= 2 * N and Nc % N == 0 and exported["Lx_correlations"] == Lx * Nc // N
+        lat = BuildLattice(lattice, Lx, Ly, bc_MPS)
+        lat_corr = BuildCorrelationsLattice(lattice, Lx, Ly, bc_MPS)
+        assert lat_corr.N_sites == Nc
+        for k in range(Nc):
+            x, *rest = lat.mps2lat_idx(k % N)
+            assert list(lat_corr.mps2lat_idx(k)) == [x + Lx * (k // N), *rest]
+    else:
+        assert exported["N_sites_correlations"] == exported["N_sites"] and exported["Lx_correlations"] == Lx
 
 
 def test_triangular_bonds_longer_than_unit_cell():
@@ -189,37 +203,138 @@ def test_sub_file_matches_cases_and_wrapper():
     assert re.search(r"^executable = .*/JobUtilities/RunSU2DMRG.sh$", sub, re.M)
 
 
-def RunWrapper(tmp_path, args):
-    """ runs RunSU2DMRG.sh with a fake julia that writes its arguments to julia_args.txt """
-    fake_julia = tmp_path / "julia"
-    fake_julia.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$(dirname "$0")/julia_args.txt"\n', newline="\n")
-    fake_julia.chmod(0o755)
-    env = dict(os.environ, JULIA=fake_julia.as_posix())
+def FakeExecutable(path, exit_code=0):
+    """ a script that writes its arguments to <path>_args.txt and exits with exit_code """
+    path.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$0_args.txt"\n' + f"exit {exit_code}\n", newline="\n")
+    path.chmod(0o755)
+    Path(str(path) + "_args.txt").unlink(missing_ok=True)
+    return path
+
+
+def ReadArgs(path):
+    args_file = Path(str(path) + "_args.txt")
+    return args_file.read_text().splitlines() if args_file.exists() else None
+
+
+def RunWrapper(tmp_path, args, julia_exit_code=0):
+    """ runs RunSU2DMRG.sh with a fake julia and python; returns the result and the arguments julia and python got
+        (None if not run) """
+    fake_julia = FakeExecutable(tmp_path / "julia", julia_exit_code)
+    fake_python = FakeExecutable(tmp_path / "python")
+    env = dict(os.environ, JULIA=fake_julia.as_posix(), PYTHON=fake_python.as_posix())
     result = subprocess.run([BASH, WRAPPER.as_posix()] + args, env=env, capture_output=True, text=True)
-    args_file = tmp_path / "julia_args.txt"
-    return result, (args_file.read_text().splitlines() if args_file.exists() else None)
+    return result, ReadArgs(fake_julia), ReadArgs(fake_python)
 
 
 @pytest.mark.skipif(BASH is None, reason="no bash")
 def test_wrapper_passes_arguments_to_julia(tmp_path):
-    result, julia_args = RunWrapper(tmp_path, ["/runs/case/geometry.json", "-0.02", "1", "500-1000-2000", "20",
-                                               "1e-07", "None", "16", "20000", "/runs/case"])
+    result, julia_args, python_args = RunWrapper(tmp_path, ["/runs/case/geometry.json", "-0.02", "1", "500-1000-2000",
+                                                            "20", "1e-07", "None", "16", "20000", "/runs/case"])
     assert result.returncode == 0, result.stderr
     assert julia_args[0] == "--project=" + (CODE_DIR / "SU2DMRG" / "cluster_env").as_posix()
     assert julia_args[1:4] == ["-t", "16", "--heap-size-hint=18000M"]  # 90% of the memory request
     assert julia_args[4] == (CODE_DIR / "SU2DMRG" / "run_su2_dmrg.jl").as_posix()
     assert julia_args[5:] == ["/runs/case/geometry.json", "-0.02", "/runs/case", "--D", "500,1000,2000",
                               "--iters", "20", "--svd_min", "1e-07", "--sector", "1", "--blas_threads", "16"]
-    for path in (CODE_DIR / "SU2DMRG" / "cluster_env" / "Project.toml", CODE_DIR / "SU2DMRG" / "run_su2_dmrg.jl"):
+    # then the correlation output from the julia run's spin_corr_x.csv
+    script = CODE_DIR / "SU2DMRG" / "correlations_output.py"
+    assert python_args == [script.as_posix(), "/runs/case"]
+    for path in (CODE_DIR / "SU2DMRG" / "cluster_env" / "Project.toml", CODE_DIR / "SU2DMRG" / "run_su2_dmrg.jl",
+                 script):
         assert path.is_file()
 
 
 @pytest.mark.skipif(BASH is None, reason="no bash")
 def test_wrapper_init_and_errors(tmp_path):
-    _, julia_args = RunWrapper(tmp_path, ["/c/geometry.json", "0.1", "0", "3000", "10", "1e-08", "/old/psi.jld2",
-                                          "8", "10000", "/c"])
+    _, julia_args, _ = RunWrapper(tmp_path, ["/c/geometry.json", "0.1", "0", "3000", "10", "1e-08", "/old/psi.jld2",
+                                             "8", "10000", "/c"])
     assert julia_args[-2:] == ["--init", "/old/psi.jld2"]
-    (tmp_path / "julia_args.txt").unlink()
+    # julia failed (e.g. killed over memory): the job fails, without the correlation output
+    result, julia_args, python_args = RunWrapper(tmp_path, ["/c/geometry.json", "0.1", "0", "3000", "10", "1e-08",
+                                                            "None", "8", "10000", "/c"], julia_exit_code=137)
+    assert result.returncode == 137 and julia_args is not None and python_args is None
     # wrong number of arguments: julia isn't run
-    result, julia_args = RunWrapper(tmp_path, ["/c/geometry.json", "0.1", "0"])
-    assert result.returncode == 1 and julia_args is None
+    result, julia_args, python_args = RunWrapper(tmp_path, ["/c/geometry.json", "0.1", "0"])
+    assert result.returncode == 1 and julia_args is None and python_args is None
+
+
+def TenpyGroundStateCorrelations(lattice, Lx, Ly, bc_MPS, J2, chi):
+    """ the correlations (CalculateSpinSpinCorrelationComponents) of the tenpy DMRG ground state on the correlations
+        lattice of the tenpy runs, and the energy per site """
+    from tenpy.algorithms import dmrg
+    from tenpy.networks.mps import MPS
+    from Main import GenerateJ1J2SpinModel
+    from WaveFunctionProperties import CalculateSpinSpinCorrelationComponents
+
+    lat = BuildLattice(lattice, Lx, Ly, bc_MPS)
+    model = GenerateJ1J2SpinModel(J2, 1.0, lat)[0]
+    psi = MPS.from_product_state(lat.mps_sites(), ["up", "down"] * (lat.N_sites // 2), bc=bc_MPS)
+    info = dmrg.run(psi, model, {"trunc_params": {"chi_max": chi, "svd_min": 1e-12}, "mixer": True,
+                                 "max_sweeps": 30, "max_E_err": 1e-12})
+    corrs = CalculateSpinSpinCorrelationComponents(psi, BuildCorrelationsLattice(lattice, Lx, Ly, bc_MPS))
+    E = info["E"] / (lat.N_sites if bc_MPS == "finite" else 1)
+    return corrs, E
+
+
+def ReadOutputs(results_dir):
+    return {path.name: np.loadtxt(path, ndmin=2) for path in sorted(Path(results_dir).glob("*.csv"))}
+
+
+def test_correlations_output_matches_tenpy_run(tmp_path):
+    from Main import CorrelationsLattice, J1J2CorrelationsOutput, PlotLattice  # noqa: F401
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from SU2DMRG.correlations_output import SU2CorrelationsOutput
+    from SU2DMRG.export_geometry import BuildLattice as BuildLatticeSU2, LatticeSpec
+
+    # the 12 site YC cylinder of the julia ED test (E_ED = -6.215837489148 at J2 = 0.125): a singlet ground state
+    corrs, E = TenpyGroundStateCorrelations("YC", 3, 4, "finite", 0.125, chi=64)
+    assert E * 12 == pytest.approx(-6.215837489148, abs=1e-8)
+    total = corrs["total"]
+    # SU(2): <S^a_i S^b_j> = delta_ab <S_i.S_j> / 3, as correlations_output.py assumes
+    np.testing.assert_allclose(corrs["xx"], total / 3, atol=1e-8)
+    np.testing.assert_allclose(corrs["longitudinal"], total / 3, atol=1e-8)
+
+    # the tenpy run's output
+    tenpy_dir = tmp_path / "tenpy"
+    tenpy_dir.mkdir()
+    lat = BuildLatticeSU2("YC", 3, 4, "finite")
+    fig_lat, _ = plt.subplots()
+    J1J2CorrelationsOutput(LatticeSpec("YC"), lat, lat, corrs, fig_lat, str(tenpy_dir) + "/")
+
+    # the SU(2) run's output: from <S_i.S_j> only, as run_su2_dmrg.jl writes it
+    su2_dir = tmp_path / "su2"
+    su2_dir.mkdir()
+    ExportGeometry("YC", 3, 4, "finite", str(su2_dir / "geometry.json"), verbose=False)
+    (su2_dir / "results.json").write_text(json.dumps({"options": {"J2": 0.125}}))
+    np.savetxt(su2_dir / "spin_corr_x.csv", np.real(total))
+    SU2CorrelationsOutput(str(su2_dir))
+
+    tenpy_out, su2_out = ReadOutputs(tenpy_dir), ReadOutputs(su2_dir)
+    assert set(su2_out) == set(tenpy_out) and len(su2_out) == 10
+    for name in tenpy_out:
+        np.testing.assert_allclose(su2_out[name], tenpy_out[name], atol=1e-7, err_msg=name)
+    for name in ("momentum_space_correlations.png", "lattice.png", "lattice.pkl"):
+        assert (su2_dir / name).is_file() and (tenpy_dir / name).is_file()
+
+
+def test_correlations_output_infinite(tmp_path):
+    from SU2DMRG.correlations_output import SU2CorrelationsOutput
+
+    # an iMPS (YC4, Lx = 2): the correlations on the window of the tenpy runs, here 2 unit cells
+    corrs, _ = TenpyGroundStateCorrelations("YC", 2, 4, "infinite", 0.125, chi=32)
+    geometry = ExportGeometry("YC", 2, 4, "infinite", str(tmp_path / "geometry.json"), verbose=False)
+    assert corrs["total"].shape == (geometry["N_sites_correlations"],) * 2 == (16, 16)
+    (tmp_path / "results.json").write_text(json.dumps({"options": {"J2": 0.125}}))
+    np.savetxt(tmp_path / "spin_corr_x.csv", np.real(corrs["total"]))
+    SU2CorrelationsOutput(str(tmp_path))
+    out = ReadOutputs(tmp_path)
+    assert out["spin_corr_xx_x.csv"].shape == (16, 16)
+    np.testing.assert_allclose(out["spin_corr_zz_x.csv"], out["spin_corr_x.csv"] / 3)
+    assert (tmp_path / "momentum_space_correlations.png").is_file()
+
+    # a correlation matrix of the wrong size (e.g. the unit cell only) is rejected
+    np.savetxt(tmp_path / "spin_corr_x.csv", np.real(corrs["total"])[:8, :8])
+    with pytest.raises(AssertionError):
+        SU2CorrelationsOutput(str(tmp_path))

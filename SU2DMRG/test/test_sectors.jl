@@ -35,6 +35,16 @@ Random.seed!(20261128)  # the random initial states
     @test energy_per_site(ψ, geom, J2)[1] ≈ log[end].E atol = 1e-8
     ξ = correlation_lengths(ψ)
     @test 0 < ξ.S0 < Inf && 0 < ξ.S1 < Inf
+
+    # the spin correlations on the window of the iMPS: translation invariant by the unit cell, the bond energies on the
+    # bonds inside it (up to the IDMRG2 gauge error)
+    N, Nc = geom.N_sites, geom.N_sites_correlations
+    @test Nc >= 2N && Nc % N == 0
+    C = spin_correlations(ψ, Nc)
+    @test C == C' && all(diag(C) .== 3 / 4)
+    @test C[1:N, 1:N] ≈ C[(N + 1):(2N), (N + 1):(2N)] atol = 1e-10
+    inside = [(i, j, w) for (i, j, w) in geom.bonds_nn if j <= Nc]
+    @test [C[i, j] for (i, j, _) in inside] ≈ bond_energies(ψ, inside) atol = 1e-6
 end
 
 @testset "correlation lengths of a single multiplet MPS" begin

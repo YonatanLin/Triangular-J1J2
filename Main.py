@@ -34,6 +34,7 @@ from ResultsIO import LoadLattice, LoadPsi, MPS_LATTICE_FILE
 from WaveFunctionProperties import (plot_scalar_spin_chirality, compute_structure_factor_grid,
                                     plot_structure_factor, structure_factor, ComputeMomentumSpaceStructureFactor,
                                     CalculateSpinSpinCorrelations, SpinComponentsOutput, SaveSpinComponentsOutput,
+                                    CalculateSpinSpinCorrelationComponents, SpinComponentsOutputFromCorrelations,
                                     HasRemovedSites, LatticeSiteExists, minimum_image_displacements, k_grid)
 
 setup_logging(to_stdout="INFO")
@@ -1269,16 +1270,32 @@ def J1J2DMRG(spec, Lx, Ly, bc, bc_MPS, conserve=True, initial_state="Random", J2
     with open(results_dir + 'psi_gs' + ".pkl", 'wb') as f:
         pickle.dump(psi, f)
 
-    lat_for_corr = lat
-    if bc_MPS == "infinite":
-        Lx_large = spec.Lx_correlations(Lx, Ly)
-        lat_for_corr = spec.lattice(site, Lx_large, Ly, bc_MPS, bc)
+    lat_for_corr = CorrelationsLattice(spec, site, Lx, Ly, bc_MPS, bc, lat)
+    J1J2CorrelationsOutput(spec, lat, lat_for_corr, CalculateSpinSpinCorrelationComponents(psi, lat_for_corr), fig_lat,
+                           results_dir)
 
+
+def CorrelationsLattice(spec, site, Lx, Ly, bc_MPS, bc, lat=None):
+    """ the lattice the correlations of the J1J2 DMRG are computed on: the lattice itself (lat, if given) for a finite
+        MPS, a finite window of spec.Lx_correlations(Lx, Ly) columns of the iMPS for an infinite one (the first
+        N_sites of its MPS sites) """
+    if bc_MPS == "infinite":
+        return spec.lattice(site, spec.Lx_correlations(Lx, Ly), Ly, bc_MPS, bc)
+    return spec.lattice(site, Lx, Ly, bc_MPS, bc) if lat is None else lat
+
+
+def J1J2CorrelationsOutput(spec, lat, lat_for_corr, corrs, fig_lat, results_dir):
+    """
+        The correlation output of the J1J2 DMRG (J1J2DMRG, and the SU(2) DMRG of SU2DMRG/correlations_output.py):
+        the spin correlations corrs (CalculateSpinSpinCorrelationComponents) on lat_for_corr (CorrelationsLattice),
+        their structure factors and figures, saved in results_dir with the lattice figure fig_lat (SaveSimulationOutput).
+        lat: the lattice of the MPS (its unit cell for an infinite MPS).
+    """
     # the total, transverse (xx) and longitudinal (zz) correlations and structure factors; all structure factors
     # are on the same, doubled-resolution k grid
     n1, n2 = 2 * lat_for_corr.Ls[0], 2 * lat_for_corr.Ls[1]
     special_bz_points = spec.special_bz_points()
-    spin_components_output = SpinComponentsOutput(psi, lat_for_corr, special_bz_points, n1=n1, n2=n2)
+    spin_components_output = SpinComponentsOutputFromCorrelations(corrs, lat_for_corr, special_bz_points, n1=n1, n2=n2)
     spin_corr_x = spin_components_output["corr"]["total"]
     ks, spin_corr_k = ComputeMomentumSpaceStructureFactor(spin_corr_x, lat_for_corr, assert_realness=False,
                                                           n1=n1, n2=n2)

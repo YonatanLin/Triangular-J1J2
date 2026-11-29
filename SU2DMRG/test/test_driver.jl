@@ -5,6 +5,8 @@ using JLD2, JSON3
 
 read_results(dir) = JSON3.read(read(joinpath(dir, "results.json"), String))
 stage_Ds(r) = [s.D for s in r.stages]
+"the matrix of a file np.savetxt writes"
+read_matrix(path) = permutedims(reduce(hcat, [parse.(Float64, split(line)) for line in readlines(path)]))
 Random.seed!(20261128)  # the random initial states
 
 @testset "driver options" begin
@@ -27,6 +29,9 @@ end
         @test r1.E_per_site ≈ r1.stages[end].E atol = 1e-8  # from the bonds and from the MPO
         @test JLD2.load(joinpath(out, "psi.jld2"), "psi") isa FiniteMPS
         @test !any(endswith(".tmp"), readdir(out))
+        C = read_matrix(joinpath(out, "spin_corr_x.csv"))
+        @test size(C) == (12, 12) && all(diag(C) .== 3 / 4)
+        @test [C[i + 1, j + 1] for (i, j) in r1.bonds_nn] ≈ r1.SS_nn atol = 1e-10
 
         # a longer D list continuing the finished one: only D = 48 runs
         main([finite, "0.1", out, "--D", "16,32,48", "--iters", "2"])
@@ -60,6 +65,8 @@ end
         @test all(isodd(parse(Int, string(k))) for k in keys(r.entanglement_spectrum_bond0))
         @test r.correlation_lengths_sites.S0 > 0 && r.correlation_lengths_sites.S1 > 0
         @test length(r.SS_nn) == 48 && length(r.SS_nnn) == 48
+        # the correlations on the window of the tenpy runs: 2 unit cells
+        @test size(read_matrix(joinpath(out, "spin_corr_x.csv"))) == (48, 48)
         @test r.E_per_site ≈ r.stages[end].E atol = 1e-8
         ψ = JLD2.load(joinpath(out, "psi.jld2"), "psi")
         @test ψ isa InfiniteMPS && mps_sector(ψ) == 1
@@ -85,9 +92,11 @@ end
 
         # a finite YC cylinder with the edge sites removed
         out = joinpath(dir, "yc_rm_edges")
-        main([geometry_path("triangular_YC_finite_Lx3_Ly4_rm_edges.json"), "0.125", out, "--D", "32", "--iters", "2"])
+        main([geometry_path("triangular_YC_finite_Lx3_Ly4_rm_edges.json"), "0.125", out, "--D", "32", "--iters", "2",
+              "--no_corr"])
         r = read_results(out)
         @test r.status == "done" && r.lattice == "YC"
+        @test !isfile(joinpath(out, "spin_corr_x.csv"))
         @test r.E_per_site * 10 ≈ -4.612917526539 atol = 1e-6  # exact diagonalization, see test_ed.jl
     end
 end

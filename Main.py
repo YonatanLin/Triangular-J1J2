@@ -42,9 +42,11 @@ if not local:
 
 
 default_chi_max = 3000
+chi_1 = 500
+chi_2 = 1000
 default_dmrg_params = {'mixer': True, 'max_E_err': 1.0e-10, 'trunc_params': {'chi_max': default_chi_max, 'svd_min': 1.0e-7},
-                    'combine': True, 'chi_list': {0: 50, 3: 100, 7: default_chi_max}, 'min_sweeps': 7, 'max_sweeps': 8,
-                   'N_sweeps_check': 1}
+                       'combine': True, 'chi_list': {0: chi_1, 3: chi_2, 7: default_chi_max}, 'min_sweeps': 7, 'max_sweeps': 8,
+                       'N_sweeps_check': 1}
 
 # resolution (maximal strength per Trotter step) of the Trotterized xy Jastrow factor
 default_jastrow_trotter_res = 0.0125
@@ -100,7 +102,9 @@ def JastrowTrotterResDirTag(jastrow_trotter_res, prefix, suffix):
 def ChangeChiInDMRGParams(dmrg_params, chi_max, ramp=True):
     """ chi_max of the DMRG, reached by the default chi ramp, or from the first sweep if not ramp """
     dmrg_params["trunc_params"]["chi_max"] = chi_max
-    dmrg_params["chi_list"] = {0: 50, 3: 100, 7: chi_max} if ramp else {0: chi_max}
+    assert(chi_1 < chi_2)
+    assert(chi_2 < chi_max)
+    dmrg_params["chi_list"] = {0: chi_1, 3: chi_2, 7: chi_max} if ramp else {0: chi_max}
 
 
 def _IsDefaultIntParam(value):

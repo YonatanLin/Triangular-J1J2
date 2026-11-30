@@ -223,7 +223,8 @@ def test_sub_file_matches_cases_and_wrapper():
 
 def FakeExecutable(path, exit_code=0):
     """ a script that writes its arguments to <path>_args.txt and exits with exit_code """
-    path.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$0_args.txt"\n' + f"exit {exit_code}\n", newline="\n")
+    path.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$0_args.txt"\nprintf "%s" "$JULIA_DEPOT_PATH" > "$0_depot.txt"\n'
+                    + f"exit {exit_code}\n", newline="\n")
     path.chmod(0o755)
     Path(str(path) + "_args.txt").unlink(missing_ok=True)
     return path
@@ -267,14 +268,24 @@ def test_wrapper_sources_julia_setup(tmp_path):
     setup = tmp_path / "setup.sh"
     # (the directory from bash itself: a windows path C:/... would break the PATH)
     setup.write_text('echo "$#" > "$(dirname "${BASH_SOURCE[0]}")/setup_nargs.txt"\n'
-                     'export PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/julia_bin" && pwd):$PATH"\n', newline="\n")
+                     'export PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/julia_bin" && pwd):$PATH"\n'
+                     'export JULIA_DEPOT_PATH=/Local/shared/depot\n', newline="\n")
     args = ["/c/geometry.json", "0.1", "0", "3000", "10", "None", "None", "8", "10000", "/c"]
-    result, _, python_args = RunWrapper(tmp_path, args, env_update={"JULIA": None, "JULIA_SETUP": setup.as_posix()})
+    result, _, python_args = RunWrapper(tmp_path, args, env_update={"JULIA": None, "JULIA_SETUP": setup.as_posix(),
+                                                                    "JULIA_USER_DEPOT": "/home/me/.julia"})
     assert result.returncode == 0, result.stdout + result.stderr
     assert ReadArgs(julia_on_path)[5:8] == ["/c/geometry.json", "0.1", "/c"]
     assert python_args is not None
     # the setup script doesn't see the job's arguments
     assert (tmp_path / "setup_nargs.txt").read_text().strip() == "0"
+    # julia gets a writable depot of the user first (compile caches, logs), then the shared depot of the setup
+    assert Path(str(julia_on_path) + "_depot.txt").read_text() == "/home/me/.julia:/Local/shared/depot"
+
+    # by default the user depot is ~/.julia
+    result, _, _ = RunWrapper(tmp_path, args, env_update={"JULIA": None, "JULIA_SETUP": setup.as_posix(),
+                                                          "HOME": "/home/me2"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert Path(str(julia_on_path) + "_depot.txt").read_text() == "/home/me2/.julia:/Local/shared/depot"
 
     # no python (a wrong path): fails before the julia run
     julia_on_path = FakeExecutable(bin_dir / "julia")

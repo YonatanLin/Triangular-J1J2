@@ -10,6 +10,8 @@
 # The julia packages are those of the environment SU2DMRG/cluster_env (installed by the cluster admin, see its
 # Project.toml). JULIA_SETUP, the cluster's julia setup script, is sourced first (the julia on the PATH, its depot);
 # JULIA (default: julia, from the PATH after the setup) and JULIA_DEPOT_PATH can be set on top of it.
+# JULIA_USER_DEPOT (default ~/.julia) is put first on the depot path after the setup: julia writes its compile caches
+# and logs to the first depot, and the shared depot of the setup (second, where the packages are) isn't writable.
 # After julia, SU2DMRG/correlations_output.py writes the correlation outputs and figures of the tenpy runs from the
 # julia run's spin_corr_x.csv, with PYTHON, the python of the tenpy runs (its conda environment).
 # All three can be overridden from the environment of the job (e.g. for tests).
@@ -31,6 +33,7 @@ if [ -f "$JULIA_SETUP" ]; then
 else
     echo "no julia setup script $JULIA_SETUP, using the julia on the PATH"
 fi
+export JULIA_DEPOT_PATH="${JULIA_USER_DEPOT:-$HOME/.julia}:$JULIA_DEPOT_PATH"
 set -e
 # both checked before the (long) julia run, so that a wrong path fails right away
 command -v "$JULIA" > /dev/null || { echo "no julia: $JULIA"; exit 1; }
@@ -42,6 +45,7 @@ svd_min_opt=()
 [ "$svd_min" != "None" ] && svd_min_opt=(--svd_min "$svd_min")
 
 echo "host: $(hostname), cpus: $cpus, memory: $mem_MB MB, code: $code_dir, julia: $(command -v "$JULIA"), python: $PYTHON"
+echo "julia depots: $JULIA_DEPOT_PATH"
 "$JULIA" --project="$code_dir/SU2DMRG/cluster_env" -t "$cpus" --heap-size-hint="$((mem_MB * 9 / 10))M" "$code_dir/SU2DMRG/run_su2_dmrg.jl" \
     "$geometry" "$J2" "$out_dir" --D "$D_list" --iters "$iters" "${svd_min_opt[@]}" --sector "$sector" \
     --blas_threads "$cpus" "${init_opt[@]}"

@@ -35,8 +35,11 @@ julia --project=. -t 4 run_su2_dmrg.jl yc6.json 0.125 out --D 200,500 --iters 20
 
 1. Once: the cluster admin installs the packages of `cluster_env/Project.toml` (instructions in it) into a depot the
    compute nodes see. Then check with `julia --project=SU2DMRG/cluster_env -t 4 SU2DMRG/test/runtests.jl`
-   (after `source /Local/ph_keselman/julia-1.10.4/bin/setup.sh`). `JobUtilities/RunSU2DMRG.sh` sources that setup
-   script and runs the correlation output with the python of the tenpy runs
+   (after `source /Local/ph_keselman/julia-1.10.4/bin/setup.sh; export JULIA_DEPOT_PATH="$HOME/.julia:$JULIA_DEPOT_PATH"`:
+   the shared depot isn't writable, julia writes its logs and compile caches to the first depot). Without a
+   `cluster_env/Manifest.toml`, write one from the installed packages only (no downloads), in `cluster_env`:
+   `julia --project=. -e 'using Pkg; Pkg.offline(true); Pkg.resolve()'`. `JobUtilities/RunSU2DMRG.sh` sources the setup
+   script, puts `~/.julia` first on the depot path, and runs the correlation output with the python of the tenpy runs
    (`/Local/ph_keselman/anaconda3/envs/tenpy/bin/python`); change `JULIA_SETUP` / `PYTHON` at its top if they move.
 2. In the results root directory (`root_dir` of the .sub), with an input file like
    ```

@@ -199,7 +199,8 @@ def test_create_input_iters_per_D(tmp_path, monkeypatch):
     CreateSU2DMRGInput("SU2Runs/", "input.txt")
     cases = [line.split() for line in (tmp_path / CONDOR_CASES_FILENAME).read_text().splitlines()]
     assert [case[3] for case in cases] == ["6-4-2", "3"]  # equal numbers: one
-    assert [os.path.basename(case[7]) for case in cases] == ["SU2_finite_J2_0.125_D_300_iters_6-4-2",
+    # the run directory has the sweeps of the final D
+    assert [os.path.basename(case[7]) for case in cases] == ["SU2_finite_J2_0.125_D_300_iters_2",
                                                              "SU2_finite_J2_0.125_D_300_iters_3"]
 
 

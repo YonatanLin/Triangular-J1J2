@@ -52,7 +52,7 @@ julia --project=. -t 4 run_su2_dmrg.jl yc6.json 0.125 out --D 200,500 --iters 20
    `svd_min` 1e-7 (the default of `run_su2_dmrg.jl`, as the tenpy runs), `init` a random initial state,
    `remove_sites` the whole cylinder. `sector` matters only for infinite runs (0 or 1 for finite too).
    `iters` is the maximum number of sweeps of every D, or one per D separated by "-" like `D_list` (e.g. `6-6-4-2`
-   for 4 D values).
+   for 4 D values); the run directory name has the last one, of the final D.
    An optional last column `description` (header `... remove_sites description`) is appended to the run directory
    name, to tell apart runs of the same parameters, e.g. from different initial states (letters, digits, `_.+-`;
    `None`: nothing appended). Two runs that would share a directory are rejected.

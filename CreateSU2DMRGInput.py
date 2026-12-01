@@ -14,7 +14,7 @@ lattice: Kagome, or YC / XC for the triangular lattice; Lx, Ly, bc as in the ten
 for finite, periodic-periodic for infinite). sector: infinite only, 0 / 1 for integer / half integer spins on the bond
 between unit cells (see SU2DMRG.initial_mps). D_list: the bond dimensions (U(1) equivalent, as tenpy's chi_max) of the
 DMRG stages, separated by "-". iters: the maximum number of sweeps of every stage, or one per D separated by "-"
-(e.g. 6-6-4-2 for 4 D values; in the run directory name as given, or as one number if all are equal). svd_min: the Schmidt value cutoff, or None for the default of run_su2_dmrg.jl (1e-7,
+(e.g. 6-6-4-2 for 4 D values; the run directory name has the last, of the final D). svd_min: the Schmidt value cutoff, or None for the default of run_su2_dmrg.jl (1e-7,
 as the tenpy runs). init: psi.jld2 of an earlier run (relative to the current directory or absolute), or None.
 remove_sites: None (the whole cylinder), or edges for a finite triangular YC cylinder (Main.ParseRemovedSites).
 An optional last column, description (header ... remove_sites description), is appended to the run directory name,
@@ -114,7 +114,7 @@ def CreateSU2DMRGInput(main_results_dir, input_file):
                 assert svd_min >= 0, f"bad svd_min {svd_min}"
             assert sector in (0, 1), f"bad sector {sector}"
             D_list = [int(D) for D in params["D_list"].split("-")]
-            # the maximum sweeps of every D, or one per D; written as one number when they are all equal
+            # the maximum sweeps of every D, or one per D (the run directory name has the last, of the final D)
             iters_list = [int(n) for n in params["iters"].split("-")]
             assert len(iters_list) in (1, len(D_list)), f"iters {params['iters']}: one number, or one per D of " \
                                                         f"{params['D_list']}"
@@ -126,7 +126,8 @@ def CreateSU2DMRGInput(main_results_dir, input_file):
                 assert os.path.isfile(init), f"no initial state {init}"
 
             case_folder = os.path.join(main_results_dir, SU2CaseDirName(lattice, Lx, Ly, bc, bc_MPS, J2, sector,
-                                                                         max(D_list), iters, init, remove_sites,
+                                                                         max(D_list), iters_list[-1], init,
+                                                                         remove_sites,
                                                                          params.get(DESCRIPTION_COLUMN)))
             # two runs in one directory would overwrite each other's checkpoints
             assert case_folder not in case_folders, f"two runs in {case_folder}: tell them apart by a " \

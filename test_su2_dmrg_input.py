@@ -103,6 +103,15 @@ def test_case_dir_names():
         SU2CaseDirName("YC", 2, 6, "default", "infinite", 0.1, 1, 500, 10, "None")
     with pytest.raises(AssertionError):
         SU2CaseDirName("Kagome", 4, 2, "default", "finite", 0.1, 0, 200, 4, "None", "edges")
+    # a description at the end of the run directory; None / "None": none
+    assert SU2CaseDirName("YC", 18, 6, "open-periodic", "finite", 0.125, 0, 3000, 6, "/a/psi.jld2", "edges",
+                          "from_D2000.v2") == \
+        "Lx_18_Ly_6_bc_op_YC_rm_edges/SU2_finite_J2_0.125_D_3000_iters_6_init_from_file_from_D2000.v2"
+    assert SU2CaseDirName("YC", 2, 6, "default", "infinite", 0.1, 0, 500, 10, "None", None, "None") == \
+        SU2CaseDirName("YC", 2, 6, "default", "infinite", 0.1, 0, 500, 10, "None")
+    for bad in ["a/b", "a,b", ""]:
+        with pytest.raises(AssertionError):
+            SU2CaseDirName("YC", 2, 6, "default", "infinite", 0.1, 0, 500, 10, "None", None, bad)
 
 
 def test_memory_request():
@@ -110,10 +119,16 @@ def test_memory_request():
     infinite = [SU2DMRGMemoryMB(D, 24, "infinite") for D in Ds]
     assert infinite == sorted(infinite) and len(set(infinite)) == len(Ds)
     assert infinite[0] >= 3500  # julia itself
-    assert all(SU2DMRGMemoryMB(D, 24, "finite") < m for D, m in zip(Ds, infinite))
     # quadratic in D at large D
     assert (infinite[3] - infinite[0]) / (infinite[2] - infinite[0]) == pytest.approx(4, rel=0.05)
     assert all(isinstance(m, int) for m in infinite)
+    # finite: 1.3 times the peak memory measured on the YC Lx 24 Ly 6 cylinder (144 sites)
+    for D, maxrss_MB in [(500, 4726.76), (1000, 6767.29), (2000, 13837.63)]:
+        assert SU2DMRGMemoryMB(D, 144, "finite") == pytest.approx(1.3 * maxrss_MB, rel=1e-3)
+    finite = [SU2DMRGMemoryMB(D, 144, "finite") for D in Ds]
+    assert finite == sorted(finite) and all(isinstance(m, int) for m in finite)
+    # the D dependent part proportional to the number of sites
+    assert SU2DMRGMemoryMB(4000, 72, "finite") < SU2DMRGMemoryMB(4000, 144, "finite")
 
 
 def test_create_input(tmp_path, monkeypatch):
@@ -177,7 +192,32 @@ def test_create_input_defaults(tmp_path, monkeypatch):
             json.loads((GEOMETRIES / name).read_text())
 
 
+def test_create_input_descriptions(tmp_path, monkeypatch):
+    # the same parameters from two initial states, told apart by the description column
+    monkeypatch.chdir(tmp_path)
+    for name in ["a", "b"]:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "psi.jld2").write_text("")
+    WriteInput(tmp_path / "input.txt", [LINE.replace("1e-7 None", "1e-7 a/psi.jld2") + " from_a",
+                                        LINE.replace("1e-7 None", "1e-7 b/psi.jld2") + " from_b",
+                                        LINE + " None"], INPUT_HEADER + ["description"])
+    CreateSU2DMRGInput("SU2Runs/", "input.txt")
+    cases = [line.split() for line in (tmp_path / CONDOR_CASES_FILENAME).read_text().splitlines()]
+    assert all(len(case) == 8 for case in cases)  # the cases file is unchanged: the description is in case_folder
+    run_dirs = [os.path.basename(case[7]) for case in cases]
+    assert run_dirs == ["SU2_infinite_J2_0.125_sector_0_D_500_iters_20_init_from_file_from_a",
+                        "SU2_infinite_J2_0.125_sector_0_D_500_iters_20_init_from_file_from_b",
+                        "SU2_infinite_J2_0.125_sector_0_D_500_iters_20"]
+    assert [case[5] for case in cases] == [str(tmp_path / "a" / "psi.jld2"), str(tmp_path / "b" / "psi.jld2"), "None"]
+    assert all((tmp_path / case[7] / "geometry.json").is_file() for case in cases)
+
+
 @pytest.mark.parametrize("line, header", [
+    ((LINE + " ") * 2, INPUT_HEADER),  # two lines' tokens on one line
+    (LINE + "\n" + LINE, INPUT_HEADER),  # two runs in one directory
+    (LINE + " x\n" + LINE + " x", INPUT_HEADER + ["description"]),  # the same description
+    (LINE + " a,b", INPUT_HEADER + ["description"]),  # a comma (condor splits on it)
+    (LINE, INPUT_HEADER + ["description"]),  # missing description column
     (LINE, INPUT_HEADER[:-1] + ["removed"]),  # bad header
     ("YC 2 4 periodic-periodic infinite 0.125 0 500 20 1e-7 None", INPUT_HEADER),  # missing column
     (LINE.replace("infinite 0.125 0", "infinite 0.125 2"), INPUT_HEADER),  # bad sector

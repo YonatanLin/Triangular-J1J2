@@ -51,6 +51,9 @@ julia --project=. -t 4 run_su2_dmrg.jl yc6.json 0.125 out --D 200,500 --iters 20
    `None` takes the default: `bc` (also `default`) open-periodic for finite and periodic-periodic for infinite,
    `svd_min` 1e-7 (the default of `run_su2_dmrg.jl`, as the tenpy runs), `init` a random initial state,
    `remove_sites` the whole cylinder. `sector` matters only for infinite runs (0 or 1 for finite too).
+   An optional last column `description` (header `... remove_sites description`) is appended to the run directory
+   name, to tell apart runs of the same parameters, e.g. from different initial states (letters, digits, `_.+-`;
+   `None`: nothing appended). Two runs that would share a directory are rejected.
    `python <code>/CreateSU2DMRGInput.py SU2DMRG_<date>/ input.txt` creates the case directories (named as the tenpy
    ones, with `geometry.json`) and `su2_dmrg_condor_cases.txt` (with the memory request of each run).
 3. `condor_submit <code>/JobUtilities/SendJobsSU2DMRG.sub` (or set `root_dir` with `JobUtilities/RunCondor.py`).
@@ -68,5 +71,7 @@ continues after the last finished stage. To go on to larger D, add a run with `i
 one and `D_list` the new bond dimensions only.
 
 Each julia process compiles for ~7-10 minutes (mostly on one core) before the first stage finishes, and takes ~3.5 GB
-before the MPS gets large. The memory request of `CreateSU2DMRGInput.SU2DMRGMemoryMB` is extrapolated from small D
-runs (likely too large at large D): check `maxrss_MB` of the stages in `results.json` of the first large D runs.
+before the MPS gets large. The memory request of `CreateSU2DMRGInput.SU2DMRGMemoryMB` (1.3 times the expected peak) is,
+for finite runs, a parabola in D fitted to the peak memory of the YC Lx 24 Ly 6 cylinder up to D = 2000 (scaled by the
+number of sites), and for infinite runs a rough extrapolation from small D: check `maxrss_MB` of the stages in
+`results.json` of the first large D runs.

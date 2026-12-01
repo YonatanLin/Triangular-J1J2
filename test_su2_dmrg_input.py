@@ -192,6 +192,17 @@ def test_create_input_defaults(tmp_path, monkeypatch):
             json.loads((GEOMETRIES / name).read_text())
 
 
+def test_create_input_iters_per_D(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    WriteInput(tmp_path / "input.txt", ["YC 3 4 None finite 0.125 0 100-200-300 6-4-2 None None None",
+                                        "YC 3 4 None finite 0.125 0 100-200-300 3-3-3 None None None"])
+    CreateSU2DMRGInput("SU2Runs/", "input.txt")
+    cases = [line.split() for line in (tmp_path / CONDOR_CASES_FILENAME).read_text().splitlines()]
+    assert [case[3] for case in cases] == ["6-4-2", "3"]  # equal numbers: one
+    assert [os.path.basename(case[7]) for case in cases] == ["SU2_finite_J2_0.125_D_300_iters_6-4-2",
+                                                             "SU2_finite_J2_0.125_D_300_iters_3"]
+
+
 def test_create_input_descriptions(tmp_path, monkeypatch):
     # the same parameters from two initial states, told apart by the description column
     monkeypatch.chdir(tmp_path)
@@ -217,6 +228,9 @@ def test_create_input_descriptions(tmp_path, monkeypatch):
     (LINE + "\n" + LINE, INPUT_HEADER),  # two runs in one directory
     (LINE + " x\n" + LINE + " x", INPUT_HEADER + ["description"]),  # the same description
     (LINE + " a,b", INPUT_HEADER + ["description"]),  # a comma (condor splits on it)
+    (LINE.replace(" 20 ", " 20-10 "), INPUT_HEADER),  # 2 sweep numbers for 1 D
+    (LINE.replace(" 20 ", " 0 "), INPUT_HEADER),  # no sweeps
+    (LINE.replace(" 20 ", " 2.5 "), INPUT_HEADER),  # not an integer
     (LINE, INPUT_HEADER + ["description"]),  # missing description column
     (LINE, INPUT_HEADER[:-1] + ["removed"]),  # bad header
     ("YC 2 4 periodic-periodic infinite 0.125 0 500 20 1e-7 None", INPUT_HEADER),  # missing column
@@ -344,6 +358,10 @@ def test_wrapper_passes_arguments_to_julia(tmp_path):
     assert julia_args[4] == (CODE_DIR / "SU2DMRG" / "run_su2_dmrg.jl").as_posix()
     assert julia_args[5:] == ["/runs/case/geometry.json", "-0.02", "/runs/case", "--D", "500,1000,2000",
                               "--iters", "20", "--svd_min", "1e-07", "--sector", "1", "--blas_threads", "16"]
+    # sweeps per D: "-" separated as the D list (condor splits queue items on commas)
+    _, julia_args, _ = RunWrapper(tmp_path, ["/runs/case/geometry.json", "-0.02", "1", "500-1000-2000", "6-4-2",
+                                             "1e-07", "None", "16", "20000", "/runs/case"])
+    assert julia_args[julia_args.index("--iters") + 1] == "6,4,2"
     # then the correlation output from the julia run's spin_corr_x.csv
     script = CODE_DIR / "SU2DMRG" / "correlations_output.py"
     assert python_args == [script.as_posix(), "/runs/case"]

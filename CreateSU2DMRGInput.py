@@ -13,7 +13,8 @@ and one line per run, e.g.
 lattice: Kagome, or YC / XC for the triangular lattice; Lx, Ly, bc as in the tenpy runs (bc "default": open-periodic
 for finite, periodic-periodic for infinite). sector: infinite only, 0 / 1 for integer / half integer spins on the bond
 between unit cells (see SU2DMRG.initial_mps). D_list: the bond dimensions (U(1) equivalent, as tenpy's chi_max) of the
-DMRG stages, separated by "-". svd_min: the Schmidt value cutoff, or None for the default of run_su2_dmrg.jl (1e-7,
+DMRG stages, separated by "-". iters: the maximum number of sweeps of every stage, or one per D separated by "-"
+(e.g. 6-6-4-2 for 4 D values; in the run directory name as given, or as one number if all are equal). svd_min: the Schmidt value cutoff, or None for the default of run_su2_dmrg.jl (1e-7,
 as the tenpy runs). init: psi.jld2 of an earlier run (relative to the current directory or absolute), or None.
 remove_sites: None (the whole cylinder), or edges for a finite triangular YC cylinder (Main.ParseRemovedSites).
 An optional last column, description (header ... remove_sites description), is appended to the run directory name,
@@ -105,7 +106,7 @@ def CreateSU2DMRGInput(main_results_dir, input_file):
             assert bc_MPS in ("finite", "infinite"), f"bad bc_MPS {bc_MPS}"
             bc = ParseBC(params["bc"], bc_MPS)
             remove_sites = params["remove_sites"]
-            J2, sector, iters = float(params["J2"]), int(params["sector"]), int(params["iters"])
+            J2, sector = float(params["J2"]), int(params["sector"])
             # None: the default of run_su2_dmrg.jl, passed on as None (RunSU2DMRG.sh then leaves --svd_min out)
             svd_min = params["svd_min"]
             if svd_min != "None":
@@ -113,6 +114,12 @@ def CreateSU2DMRGInput(main_results_dir, input_file):
                 assert svd_min >= 0, f"bad svd_min {svd_min}"
             assert sector in (0, 1), f"bad sector {sector}"
             D_list = [int(D) for D in params["D_list"].split("-")]
+            # the maximum sweeps of every D, or one per D; written as one number when they are all equal
+            iters_list = [int(n) for n in params["iters"].split("-")]
+            assert len(iters_list) in (1, len(D_list)), f"iters {params['iters']}: one number, or one per D of " \
+                                                        f"{params['D_list']}"
+            assert all(n >= 1 for n in iters_list), f"bad iters {params['iters']}"
+            iters = str(iters_list[0]) if len(set(iters_list)) == 1 else "-".join(str(n) for n in iters_list)
             init = params["init"]
             if init != "None":
                 init = os.path.abspath(init)
@@ -141,7 +148,7 @@ def CreateSU2DMRGInput(main_results_dir, input_file):
                 shutil.copyfile(geometries[key][0], geometry_path)
 
             mem_MB = SU2DMRGMemoryMB(max(D_list), N_sites, bc_MPS)
-            cases.write(" ".join([str(J2), str(sector), "-".join(str(D) for D in D_list), str(iters), str(svd_min),
+            cases.write(" ".join([str(J2), str(sector), "-".join(str(D) for D in D_list), iters, str(svd_min),
                                   init, str(mem_MB), case_folder]) + "\n")
             print(f"{case_folder}: {N_sites} sites, D = {D_list}, memory request {mem_MB} MB")
 

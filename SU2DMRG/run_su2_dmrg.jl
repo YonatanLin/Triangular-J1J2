@@ -6,7 +6,7 @@
 # options:
 #   --D 500,1000,2000     bond dimensions (U(1) equivalent states, as tenpy's chi_max), one DMRG stage each
 #   --svd_min 1e-7        Schmidt value cutoff
-#   --iters 10            (i)DMRG sweeps per stage
+#   --iters 10            maximum (i)DMRG sweeps per stage: one number for all, or one per D (e.g. 6,4,2)
 #   --tol 1e-8            convergence tolerance
 #   --sector 0            infinite only: 0 / 1 for integer / half integer spins on the bond left of site 1
 #   --vumps               infinite only: VUMPS after every IDMRG2 stage
@@ -47,12 +47,15 @@ function parse_args(args)
             continue
         end
         val = args[i+1]
-        opts[key] = key == "D" ? parse.(Int, split(val, ",")) :
+        opts[key] = key in ("D", "iters") ? parse.(Int, split(val, ",")) :
                     key in ("svd_min", "tol") ? parse(Float64, val) :
-                    key in ("iters", "sector", "blas_threads") ? parse(Int, val) :
+                    key in ("sector", "blas_threads") ? parse(Int, val) :
                     key == "init" ? val : error("unknown option $(args[i])")
         i += 2
     end
+    opts["iters"] isa Integer && (opts["iters"] = [opts["iters"]])
+    length(opts["iters"]) == 1 && (opts["iters"] = fill(only(opts["iters"]), length(opts["D"])))
+    @assert length(opts["iters"]) == length(opts["D"]) "--iters $(opts["iters"]): one number, or one per D $(opts["D"])"
     return opts
 end
 
@@ -122,7 +125,7 @@ function main(args)
     if isnothing(ψ0) && !isnothing(opts["init"])
         ψ0 = JLD2.load(opts["init"], "psi")
     end
-    D_todo = opts["D"][length(stages)+1:end]
+    D_todo, iters_todo = opts["D"][length(stages)+1:end], opts["iters"][length(stages)+1:end]
     infinite = geom.bc_MPS == "infinite"
     base_results() = Dict{String,Any}("options" => opts, "lattice" => geom.lattice, "geometry_bc_MPS" => geom.bc_MPS)
 
@@ -140,10 +143,10 @@ function main(args)
     end
 
     run() = if !infinite
-        run_finite_dmrg(geom, J2; D_list=D_todo, svd_min=opts["svd_min"], sweeps_per_D=opts["iters"],
+        run_finite_dmrg(geom, J2; D_list=D_todo, svd_min=opts["svd_min"], sweeps_per_D=iters_todo,
                         tol=opts["tol"], ψ0=ψ0, log=stages, on_stage=checkpoint)
     else
-        run_infinite_dmrg(geom, J2; D_list=D_todo, svd_min=opts["svd_min"], iters_per_D=opts["iters"],
+        run_infinite_dmrg(geom, J2; D_list=D_todo, svd_min=opts["svd_min"], iters_per_D=iters_todo,
                           tol=opts["tol"], sector=opts["sector"], ψ0=ψ0, vumps=opts["vumps"], log=stages,
                           on_stage=checkpoint)
     end

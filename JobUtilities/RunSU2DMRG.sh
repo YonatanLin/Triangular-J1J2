@@ -2,6 +2,7 @@
 # condor executable of SendJobsSU2DMRG.sub: SU(2) DMRG of the J1J2 model, Kagome / triangular (SU2DMRG/run_su2_dmrg.jl)
 #   RunSU2DMRG.sh <geometry.json> <J2> <sector> <D_list> <iters> <svd_min> <init> <cpus> <mem_MB> <out_dir>
 # D_list: bond dimensions separated by "-" (condor splits queue items on commas), e.g. 500-1000-2000
+# iters: the maximum sweeps of every D, or one per D separated by "-", e.g. 6-4-2
 # svd_min: the Schmidt value cutoff, or None (the default of run_su2_dmrg.jl)
 # init: psi.jld2 of an earlier run, or None (random initial state)
 # mem_MB: the memory request of the job; 90% of it is julia's heap size hint (the garbage collector works harder near it)
@@ -22,7 +23,7 @@ if [ $# -ne 10 ]; then
     echo "usage: $0 <geometry.json> <J2> <sector> <D_list> <iters> <svd_min> <init> <cpus> <mem_MB> <out_dir>"
     exit 1
 fi
-geometry=$1; J2=$2; sector=$3; D_list=${4//-/,}; iters=$5; svd_min=$6; init=$7; cpus=$8; mem_MB=$9; out_dir=${10}
+geometry=$1; J2=$2; sector=$3; D_list=${4//-/,}; iters=${5//-/,}; svd_min=$6; init=$7; cpus=$8; mem_MB=$9; out_dir=${10}
 
 code_dir=$(dirname "$(dirname "$(realpath "$0")")")
 

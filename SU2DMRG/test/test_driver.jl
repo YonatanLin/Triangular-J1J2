@@ -12,9 +12,13 @@ Random.seed!(20261128)  # the random initial states
 @testset "driver options" begin
     opts = parse_args(["g.json", "-0.02", "out", "--D", "100,200", "--iters", "3", "--sector", "1", "--vumps",
                        "--svd_min", "1e-9", "--block_threads"])
-    @test opts["D"] == [100, 200] && opts["iters"] == 3 && opts["sector"] == 1 && opts["svd_min"] == 1e-9
+    @test opts["D"] == [100, 200] && opts["iters"] == [3, 3] && opts["sector"] == 1 && opts["svd_min"] == 1e-9
     @test opts["vumps"] && opts["block_threads"] && !opts["fresh"] && opts["J2"] == -0.02
     @test_throws ErrorException parse_args(["g.json", "0", "out", "--bogus", "1"])
+    # sweeps per D: one number for all, or one per D (in any order of the options); 10 by default
+    @test parse_args(["g.json", "0", "out", "--iters", "4,3,2", "--D", "10,20,30"])["iters"] == [4, 3, 2]
+    @test parse_args(["g.json", "0", "out", "--D", "10,20"])["iters"] == [10, 10]
+    @test_throws AssertionError parse_args(["g.json", "0", "out", "--D", "10,20", "--iters", "4,3,2"])
 end
 
 @testset "driver: finite run, checkpoints and resume" begin
@@ -33,10 +37,13 @@ end
         @test size(C) == (12, 12) && all(diag(C) .== 3 / 4)
         @test [C[i + 1, j + 1] for (i, j) in r1.bonds_nn] ≈ r1.SS_nn atol = 1e-10
 
-        # a longer D list continuing the finished one: only D = 48 runs
-        main([finite, "0.1", out, "--D", "16,32,48", "--iters", "2"])
+        @test [s.iters for s in r1.stages] == [2, 2]
+
+        # a longer D list continuing the finished one: only D = 48 runs, with its own number of sweeps
+        main([finite, "0.1", out, "--D", "16,32,48", "--iters", "2,2,1"])
         r2 = read_results(out)
         @test stage_Ds(r2) == [16, 32, 48]
+        @test r2.stages[3].iters == 1
         @test r2.stages[1] == r1.stages[1] && r2.stages[2] == r1.stages[2]
         @test r2.stages[3].E <= r2.stages[2].E + 1e-10
 

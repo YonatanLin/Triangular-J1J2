@@ -294,15 +294,16 @@ end
 
 """
 Finite DMRG2 with an increasing list of bond dimensions D_list (U(1) equivalent, see truncation); returns ψ and a
-log of (D, E per site, ...) per stage. log: the stages of an earlier run to append to (when resuming); on_stage(ψ, log)
-is called after every stage (checkpoints).
+log of (D, E per site, ...) per stage. sweeps_per_D: the maximum number of sweeps of every stage, or one per D in
+D_list. log: the stages of an earlier run to append to (when resuming); on_stage(ψ, log) is called after every stage
+(checkpoints).
 """
 function run_finite_dmrg(geom::Geometry, J2::Real; D_list=[50, 100, 200], svd_min=1e-7, sweeps_per_D=4,
                          tol=1e-9, ψ0=nothing, verbosity=1, log=[], on_stage=nothing)
     H = j1j2_hamiltonian(geom, J2)
     ψ = isnothing(ψ0) ? initial_mps(geom) : ψ0
-    for D in D_list
-        alg = DMRG2(; trscheme=truncation(D, svd_min), maxiter=sweeps_per_D, tol=tol,
+    for (D, sweeps) in zip(D_list, per_stage(sweeps_per_D, D_list))
+        alg = DMRG2(; trscheme=truncation(D, svd_min), maxiter=sweeps, tol=tol,
                     verbosity=verbosity)
         t = @elapsed ψ, envs, δ = find_groundstate(ψ, H, alg)
         E = real(expectation_value(ψ, H, envs)) / geom.N_sites
@@ -311,7 +312,7 @@ function run_finite_dmrg(geom::Geometry, J2::Real; D_list=[50, 100, 200], svd_mi
         @printf("D = %d: E/N = %.12f, max bond: %d multiplets (%d U(1) states), δ = %.2e, %.0f s, max RSS %.0f MB\n",
                 D, E, maximum(Dmult), maximum(Du1), δ, t, mem)
         flush(stdout)
-        push!(log, (D=D, E=E, Dmult=maximum(Dmult), DU1=maximum(Du1), delta=δ, time=t, maxrss_MB=mem))
+        push!(log, (D=D, iters=sweeps, E=E, Dmult=maximum(Dmult), DU1=maximum(Du1), delta=δ, time=t, maxrss_MB=mem))
         isnothing(on_stage) || on_stage(ψ, log)
     end
     return ψ, log
@@ -319,15 +320,16 @@ end
 
 """
 Infinite DMRG2 (IDMRG2), then optionally VUMPS at fixed bond dimension, with an increasing list of bond dimensions
-D_list (U(1) equivalent, see truncation). sector: see initial_mps. log, on_stage: see run_finite_dmrg.
+D_list (U(1) equivalent, see truncation). iters_per_D: the maximum number of IDMRG2 iterations of every stage, or one
+per D in D_list. sector: see initial_mps. log, on_stage: see run_finite_dmrg.
 """
 function run_infinite_dmrg(geom::Geometry, J2::Real; D_list=[50, 100, 200], svd_min=1e-7, iters_per_D=10,
                            tol=1e-8, sector::Int=0, ψ0=nothing, vumps=false, verbosity=1, log=[],
                            on_stage=nothing)
     H = j1j2_hamiltonian(geom, J2)
     ψ = isnothing(ψ0) ? initial_mps(geom; sector=sector) : ψ0
-    for D in D_list
-        alg = IDMRG2(; trscheme=truncation(D, svd_min), maxiter=iters_per_D, tol=tol,
+    for (D, iters) in zip(D_list, per_stage(iters_per_D, D_list))
+        alg = IDMRG2(; trscheme=truncation(D, svd_min), maxiter=iters, tol=tol,
                      verbosity=verbosity)
         t = @elapsed begin
             ψ, envs, δ = find_groundstate(ψ, H, alg)
@@ -342,11 +344,18 @@ function run_infinite_dmrg(geom::Geometry, J2::Real; D_list=[50, 100, 200], svd_
         @printf("D = %d: E/N = %.12f, max bond: %d multiplets (%d U(1) states), ξ(S=0) = %.3f, ξ(S=1) = %.3f sites, δ = %.2e, %.0f s, max RSS %.0f MB\n",
                 D, E, maximum(Dmult), maximum(Du1), ξ.S0, ξ.S1, δ, t, mem)
         flush(stdout)
-        push!(log, (D=D, E=E, Dmult=maximum(Dmult), DU1=maximum(Du1), xi_S0=ξ.S0, xi_S1=ξ.S1, delta=δ, time=t,
-                    maxrss_MB=mem))
+        push!(log, (D=D, iters=iters, E=E, Dmult=maximum(Dmult), DU1=maximum(Du1), xi_S0=ξ.S0, xi_S1=ξ.S1, delta=δ,
+                    time=t, maxrss_MB=mem))
         isnothing(on_stage) || on_stage(ψ, log)
     end
     return ψ, log
+end
+
+"the number of sweeps of each stage of D_list: n for every stage, or a list of one per stage"
+function per_stage(n, D_list)
+    n isa Integer && return fill(n, length(D_list))
+    @assert length(n) == length(D_list) "$(length(n)) sweep numbers $n for the $(length(D_list)) stages D = $D_list"
+    return collect(n)
 end
 
 "peak resident memory of the process so far, MB"

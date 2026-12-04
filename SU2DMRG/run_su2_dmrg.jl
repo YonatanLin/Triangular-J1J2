@@ -15,6 +15,8 @@
 #   --block_threads       loop over the SU(2) blocks of each tensor with the julia threads (TensorKit blockscheduler)
 #   --fresh               start over even if out_dir has a checkpoint
 #   --no_corr             skip the spin correlations at the end
+#   --verbosity 3         MPSKit's output: 3 logs every sweep (its error, energy and time; the last sweep of a stage,
+#                         "cancel" or "conv", with the time of the whole stage), 2 the converged stages, 1 warnings
 #
 # writes to out_dir: psi.jld2 (the MPS), results.json (energies per stage, bond dimensions, nn / nnn bond energies
 # <S_i.S_j>, entanglement spectrum per SU(2) sector at bond 0 (left of site 1), sector, correlation lengths).
@@ -24,12 +26,12 @@
 # whole lattice for finite, a window of the iMPS for infinite), in the format of the tenpy runs (np.loadtxt), from
 # which correlations_output.py makes their other correlation outputs and figures.
 
-isdefined(Main, :SU2DMRG) || include(joinpath(@__DIR__, "SU2DMRG.jl"))
-using .SU2DMRG
+using SU2DMRG  # the package of this directory (src/SU2DMRG.jl): --project=. here, cluster_env on the cluster
 using MPSKit, TensorKit
 using JLD2, JSON3
 using LinearAlgebra: BLAS
 using Printf
+using Logging: ConsoleLogger, global_logger
 
 function parse_args(args)
     @assert length(args) >= 3 "usage: run_su2_dmrg.jl <geometry.json> <J2> <out_dir> [options]"
@@ -37,7 +39,7 @@ function parse_args(args)
                             "D" => [500, 1000, 2000], "svd_min" => 1e-7, "iters" => 10, "tol" => 1e-8,
                             "sector" => 0, "vumps" => false, "init" => nothing,
                             "blas_threads" => Threads.nthreads(), "block_threads" => false, "fresh" => false,
-                            "no_corr" => false)
+                            "no_corr" => false, "verbosity" => 3)
     i = 4
     while i <= length(args)
         key = lstrip(args[i], '-')
@@ -49,7 +51,7 @@ function parse_args(args)
         val = args[i+1]
         opts[key] = key in ("D", "iters") ? parse.(Int, split(val, ",")) :
                     key in ("svd_min", "tol") ? parse(Float64, val) :
-                    key in ("sector", "blas_threads") ? parse(Int, val) :
+                    key in ("sector", "blas_threads", "verbosity") ? parse(Int, val) :
                     key == "init" ? val : error("unknown option $(args[i])")
         i += 2
     end
@@ -115,6 +117,7 @@ function main(args)
     out_dir = opts["out_dir"]
     mkpath(out_dir)
     BLAS.set_num_threads(opts["blas_threads"])
+    global_logger(ConsoleLogger(stdout))  # MPSKit's log of the sweeps into the run's output, with the stages
     println("$(geom.lattice) J1-J2 SU(2) DMRG: $(geom.bc_MPS), Lx = $(geom.Lx), Ly = $(geom.Ly), $(geom.N_sites) sites, ",
             "J2 = $J2, D = $(opts["D"])")
     println("julia threads: $(Threads.nthreads()), BLAS threads: $(BLAS.get_num_threads()), ",
@@ -144,11 +147,11 @@ function main(args)
 
     run() = if !infinite
         run_finite_dmrg(geom, J2; D_list=D_todo, svd_min=opts["svd_min"], sweeps_per_D=iters_todo,
-                        tol=opts["tol"], ψ0=ψ0, log=stages, on_stage=checkpoint)
+                        tol=opts["tol"], verbosity=opts["verbosity"], ψ0=ψ0, log=stages, on_stage=checkpoint)
     else
         run_infinite_dmrg(geom, J2; D_list=D_todo, svd_min=opts["svd_min"], iters_per_D=iters_todo,
-                          tol=opts["tol"], sector=opts["sector"], ψ0=ψ0, vumps=opts["vumps"], log=stages,
-                          on_stage=checkpoint)
+                          tol=opts["tol"], verbosity=opts["verbosity"], sector=opts["sector"], ψ0=ψ0,
+                          vumps=opts["vumps"], log=stages, on_stage=checkpoint)
     end
     ψ, log = opts["block_threads"] ? TensorKit.with_blockscheduler(run) : run()
 

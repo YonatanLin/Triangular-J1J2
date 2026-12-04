@@ -337,6 +337,16 @@ def PlotNearestNeighborCorrelations(results_dir, min_width=0.5, max_width=8.0, s
     """
     results_dir = Path(results_dir)
     C, lat = _LoadCorrelationsOnCylinder(results_dir)
+    fig, ax = plt.subplots(figsize=(8, 6), constrained_layout=True)
+    PlotNearestNeighborBondMap(C, lat, ax, min_width=min_width, max_width=max_width)
+    fig.suptitle(_state_label(results_dir))
+    if save:
+        fig.savefig(results_dir / "nearest_neighbor_correlations.pdf", dpi=200)
+    return fig
+
+
+def PlotNearestNeighborBondMap(C, lat, ax, min_width=0.5, max_width=8.0):
+    """ the bond map of PlotNearestNeighborCorrelations, of the correlations C on the sites of lat, on ax """
     bonds = [(r_i, r_j, c) for _, r_i, r_j, c in _NearestNeighborBonds(C, lat)]
     values = np.array([c for _, _, c in bonds])
     abs_min, abs_max = np.abs(values).min(), np.abs(values).max()
@@ -344,7 +354,6 @@ def PlotNearestNeighborCorrelations(results_dir, min_width=0.5, max_width=8.0, s
     def width(c):
         return min_width + (max_width - min_width) * (abs(c) - abs_min) / max(abs_max - abs_min, 1e-12)
 
-    fig, ax = plt.subplots(figsize=(8, 6), constrained_layout=True)
     for r_i, r_j, c in bonds:
         ax.plot(*np.array([r_i, r_j]).T, color="tab:blue" if c < 0 else "tab:red", lw=width(c),
                 solid_capstyle="butt", zorder=1)
@@ -359,10 +368,7 @@ def PlotNearestNeighborCorrelations(results_dir, min_width=0.5, max_width=8.0, s
     ax.set_xlabel("x")
     ax.set_ylabel("y")
     ax.legend(loc="upper left", bbox_to_anchor=(1, 1), fontsize="small")
-    fig.suptitle(_state_label(results_dir))
-    if save:
-        fig.savefig(results_dir / "nearest_neighbor_correlations.pdf", dpi=200)
-    return fig
+    return ax
 
 
 # the bond types of Fig. 1(a) of Jiang et al. as real space directions, e1 = (1, 0), e2 = (1/2, sqrt(3)/2):

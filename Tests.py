@@ -476,6 +476,191 @@ def TestHelicalProjectionTranslation(Ly=3, tol=1e-6):
     print("TestHelicalProjectionTranslation finished successfully")
 
 
+# ----------------------------------------------------------------------
+# Z2{0}A nematic spin liquid (Iqbal et al., PRB 93, 144411): checks of the ansatz of Z2MeanFieldModelOptimalQSL
+# ----------------------------------------------------------------------
+# E/J1 of the optimized Z2{0}A state at J2 = J1 / 8 on the 32 x 32 torus (VMC, Sec. IV of Iqbal et al.)
+IQBAL_Z2_ENERGY_J2_EIGHTH = -0.47729
+
+
+def Z2BdGSpectrumAnalytic(model_params, Lx, Ly, flux=0, bond_sign=1):
+    """
+        Single particle spectrum of the uniform Z2 ansatz on the Lx x Ly YC torus (lattice basis a1 = (1, 0),
+        a2 = (1/2, sqrt(3)/2)), in the particle-hole representation (c_up,k, h_k) of Eq. (10) of Iqbal et al.:
+            H(k) = [[xi_k, D_k], [D_k, -xi_k]],  E_k = +- sqrt(xi_k^2 + D_k^2),
+            xi_k = mu + 2 sum_dr chi_dr cos(k.dr),  D_k = zeta + 2 sum_dr Delta_dr cos(k.dr),
+        dr over the 3 NN and 3 NNN bond directions (each bond once), with the bond amplitudes multiplied by bond_sign.
+        flux = 1 makes the spinons antiperiodic around the cylinder, shifting the k_2 grid by half a step.
+    """
+    hoppings, pairings = model_params["hoppings"], model_params["pairings"]
+    m1, m2 = np.meshgrid(np.arange(Lx), np.arange(Ly), indexing="ij")
+    xi = model_params["mu"] * np.ones(m1.shape)
+    D = model_params["zeta"] * np.ones(m1.shape)
+    for dr in hoppings:
+        k_dot_dr = 2 * pi * (m1 * dr[0] / Lx + (m2 + 0.5 * flux) * dr[1] / Ly)
+        xi += 2 * bond_sign * hoppings[dr] * np.cos(k_dot_dr)
+        D += 2 * bond_sign * pairings[dr] * np.cos(k_dot_dr)
+    E = np.sqrt(xi ** 2 + D ** 2).ravel()
+    return np.sort(np.concatenate([-E, E]))
+
+
+def TestZ2MeanFieldSpectrum(sizes=((6, 6), (4, 8), (5, 4)), tol=1e-12):
+    """
+        Test 5: the single particle spectrum of Z2MeanFieldModel (through CreateHamiltonianMatrixFromCouplingsList, as
+        used for the Slater MPS) on a YC torus equals the analytic BdG spectrum Z2BdGSpectrumAnalytic of Eq. (6), for
+        both bond signs and both flux sectors. This checks the bond directions, the factors of 2 between bonds and on site
+        terms, and the particle-hole signs of the hoppings, mu and the pairings. Also checks the spectrum is gapped, and
+        that the two bond signs have different spectra (so they are not gauge equivalent: a gauge transformation, also a
+        site dependent one, leaves the single particle spectrum invariant).
+    """
+    from Gutzwiller import Z2MeanFieldModel, Z2MeanFieldModelOptimalQSL
+
+    for Lx, Ly in sizes:
+        lat = BuildTriangularLattice(Lx, Ly, FermionSite(conserve="N"), "finite", bc=("periodic", "periodic"),
+                                     spinfull_fermions=True)
+        for flux in (0, 1):
+            spectra = {}
+            for bond_sign in (1, -1):
+                model_params = Z2MeanFieldModelOptimalQSL(bond_sign, flux=flux)
+                model_params["lattice"] = lat
+                H = CreateHamiltonianMatrixFromCouplingsList(Z2MeanFieldModel(model_params), lat.N_sites,
+                                                             dtype=np.complex128)
+                e = np.linalg.eigvalsh(H)
+                e_analytic = Z2BdGSpectrumAnalytic(Z2MeanFieldModelOptimalQSL(), Lx, Ly, flux, bond_sign)
+                assert np.max(np.abs(e - e_analytic)) < tol, \
+                    (f"Lx={Lx}, Ly={Ly}, flux={flux}, bond_sign={bond_sign}: spectrum differs from the analytic one "
+                     f"by {np.max(np.abs(e - e_analytic)):.2e}")
+                gap = 2 * np.min(np.abs(e))
+                assert gap > 1e-2, f"Lx={Lx}, Ly={Ly}, flux={flux}, bond_sign={bond_sign}: gap {gap}"
+                spectra[bond_sign] = e
+            assert np.max(np.abs(spectra[1] - spectra[-1])) > 1e-2, \
+                f"Lx={Lx}, Ly={Ly}, flux={flux}: the two bond signs have the same spectrum"
+
+    # the 2D gap (min over a fine k grid) of both bond signs, for reference
+    for bond_sign in (1, -1):
+        e = Z2BdGSpectrumAnalytic(Z2MeanFieldModelOptimalQSL(), 300, 300, 0, bond_sign)
+        print(f"bond_sign={bond_sign:+d}: 2D mean field gap 2 min|E_k| = {2 * np.min(np.abs(e)):.4f}, "
+              f"bandwidth {np.max(e):.4f}")
+    print("TestZ2MeanFieldSpectrum finished successfully")
+
+
+def ProjectedZ2MPS(Lx, Ly, bc_MPS, flux=0, bond_sign=1, chi_max=1000, virtual_parity=0, svd_min=None):
+    """
+        The Gutzwiller projected Z2{0}A state of the Gutzwiller pipeline (SpinonMeanFieldGutzwillerProjection, without
+        its outputs) on the YC cylinder, and the spin lattice of the MPS. svd_min None: svd_min_slater_default.
+    """
+    import temfpy.gutzwiller as gutz
+    from Gutzwiller import (TriangularGutzwillerSpec, GetFluxSlaterMPS, RescaleMPSForGutzwiller, iMPSAbrikosovPH,
+                            svd_min_slater_default)
+    from Main import model_type_Z2
+
+    spec = TriangularGutzwillerSpec("YC", model_type_Z2, z2_bond_sign=bond_sign)
+    svd_min = svd_min_slater_default if svd_min is None else svd_min
+    trunc_par = {"chi_max": chi_max, "svd_min": svd_min, "degeneracy_tol": 1e-12}
+    psi, _, fermion_lat = GetFluxSlaterMPS(spec, Lx, Ly, True, FermionSite(conserve="N"), trunc_par, bc_MPS, 0,
+                                           flux=flux)
+    psi.canonical_form()
+    RescaleMPSForGutzwiller(psi)
+    if bc_MPS == "finite":
+        gutz.abrikosov_ph(psi, inplace=True)
+    else:
+        iMPSAbrikosovPH(psi, virtual_parity)
+    Lx, Ly = fermion_lat.Ls
+    spin_lat = spec.spin_lattice(SpinHalfSite(conserve="Sz"), Lx, Ly, bc_MPS, fermion_lat.boundary_conditions)
+    assert spin_lat.N_sites == psi.L
+    assert abs(psi.overlap(psi) - 1.0) < 1e-7
+    return psi, spin_lat
+
+
+def BondAverages(corr, lat, pairs_key):
+    """ {dr: mean of corr[i, j] over the bonds i -> i + dr of lat.pairs[pairs_key]} (finite lattice) """
+    averages = {}
+    for u1, u2, dr in lat.pairs[pairs_key]:
+        mps_i, mps_j, _, _ = lat.possible_couplings(u1, u2, dr)
+        averages[tuple(int(d) for d in dr)] = np.mean(corr[mps_i, mps_j])
+    return averages
+
+
+def TestZ2ProjectedStateSymmetries(Lx=4, Ly=4, chi_max=1000, tol=1e-3):
+    """
+        Test 4: symmetries of the projected Z2{0}A state on the finite YC cylinder (open along x), for both bond signs
+        and both flux sectors:
+            - spin SU(2): <S_tot^2> = 0 and <SxSx> = <SzSz> on every pair (the ansatz is a singlet),
+            - translation around the cylinder T: (x, y) -> (x, y + 1),
+            - the nematic reflection R about the special NN bond direction a2 (the 60 degree bond of Iqbal et al.):
+              (x, y) -> (Lx - 1 - x, y + x), mapping the NN bonds (1, 0) <-> (-1, 1), (0, 1) -> (0, 1) and the NNN
+              bonds (1, 1) <-> (-1, 2), (-2, 1) -> (2, -1). A wrong assignment of the bond classes breaks R.
+        The bond averages are printed: the special bonds (0, 1) and (-2, 1) differ from the others (nematicity), but on
+        this small cluster not necessarily by much (e.g. NN for bond_sign = -1, flux = 0), so it is not asserted.
+        T and R map the open cylinder to itself, so they are exact symmetries also at the edges.
+        tol: the Slater MPS truncation (svd_min_slater_default = 5e-7, chi 166 on 4 x 4) breaks them at ~1e-4
+        (<S_tot^2> ~ 1e-5); svd_min = 1e-8 (chi 242) is exact to ~1e-11 but makes temfpy C_to_MPS ~50 times slower. A
+        wrong sign or bond class breaks them at ~1e-1.
+    """
+    from WaveFunctionProperties import CalculateSpinSpinCorrelationComponents
+
+    for bond_sign in (1, -1):
+        for flux in (0, 1):
+            psi, lat = ProjectedZ2MPS(Lx, Ly, "finite", flux=flux, bond_sign=bond_sign, chi_max=chi_max)
+            corr = {key: np.real(value) for key, value in
+                    CalculateSpinSpinCorrelationComponents(psi, lat).items()}
+            total = corr["total"]
+            case = f"bond_sign={bond_sign:+d}, flux={flux}"
+
+            S_tot_squared = np.sum(total)
+            assert abs(S_tot_squared) < tol, f"{case}: <S_tot^2> = {S_tot_squared}"
+            assert np.max(np.abs(corr["xx"] - corr["longitudinal"])) < tol, f"{case}: <SxSx> != <SzSz>"
+
+            T = np.array([lat.lat2mps_idx((x, (y + 1) % Ly, u)) for x, y, u in
+                          (lat.mps2lat_idx(i) for i in range(lat.N_sites))])
+            R = np.array([lat.lat2mps_idx((Lx - 1 - x, (y + x) % Ly, u)) for x, y, u in
+                          (lat.mps2lat_idx(i) for i in range(lat.N_sites))])
+            for name, perm in [("translation around the cylinder", T), ("nematic reflection", R)]:
+                asym = np.max(np.abs(total[np.ix_(perm, perm)] - total))
+                assert asym < tol, f"{case}: not invariant under the {name}, max deviation {asym:.2e}"
+
+            nn = BondAverages(total, lat, "nearest_neighbors")
+            nnn = BondAverages(total, lat, "next_nearest_neighbors")
+            assert abs(nn[(1, 0)] - nn[(-1, 1)]) < tol and abs(nnn[(1, 1)] - nnn[(-1, 2)]) < tol
+            print(f"{case}: <S.S> NN (1,0),(-1,1): {nn[(1, 0)]:.5f}, (0,1): {nn[(0, 1)]:.5f} | "
+                  f"NNN (1,1),(-1,2): {nnn[(1, 1)]:.5f}, (-2,1): {nnn[(-2, 1)]:.5f} | max chi {max(psi.chi)}")
+    print("TestZ2ProjectedStateSymmetries finished successfully")
+
+
+def Z2CylinderEnergyVsIqbal(Lys=(4, 6), Lx=2, fluxes=(0, 1), bond_signs=(1, -1), chi_max=2000, J2=0.125,
+                            E_reference=IQBAL_Z2_ENERGY_J2_EIGHTH, tol=None):
+    """
+        Test 1: the J1-J2 energy per site of the projected Z2{0}A iMPS on YC cylinders of circumference Ly, for each
+        flux sector and bond sign, compared with the 2D VMC energy of Iqbal et al. (-0.47729 at J2 = 1/8). The state is
+        gapped, so the energy of both flux sectors should approach the 2D value with Ly for the bond sign that reproduces
+        their state; but the mean field gap is small (2 min|E_k| ~ 0.07 of a bandwidth ~ 10, TestZ2MeanFieldSpectrum),
+        so the convergence in Ly can be slow, and the flux sectors differ a lot at Ly = 4. If tol is given, asserts
+        that bond_sign = +1 is within tol of E_reference at the largest Ly, in the lower flux sector.
+        Cost: ~6 minutes per (flux, bond_sign) at Ly = 4 (chi ~ 1000). Returns {(Ly, flux, bond_sign): E}.
+    """
+    from Main import calculateGutzwillerEnergiesJ1J2
+
+    energies = {}
+    for Ly in Lys:
+        for flux in fluxes:
+            for bond_sign in bond_signs:
+                psi, lat = ProjectedZ2MPS(Lx, Ly, "infinite", flux=flux, bond_sign=bond_sign, chi_max=chi_max)
+                E = calculateGutzwillerEnergiesJ1J2(psi, lat, [J2])[0]
+                energies[(Ly, flux, bond_sign)] = E
+                print(f"Ly={Ly}, flux={flux}, bond_sign={bond_sign:+d}: E={E:.6f} "
+                      f"(E - E_Iqbal = {E - E_reference:+.6f}), max chi {max(psi.chi)}", flush=True)
+
+    print(f"\nJ2={J2}, reference E_Iqbal = {E_reference} (32 x 32 torus)")
+    print("Ly  flux  " + "  ".join(f"bond_sign={s:+d}" for s in bond_signs))
+    for Ly in Lys:
+        for flux in fluxes:
+            print(f"{Ly:<3d} {flux:<4d}  " + "  ".join(f"{energies[(Ly, flux, s)]:12.6f}" for s in bond_signs))
+    if tol is not None:
+        E = min(energies[(max(Lys), flux, 1)] for flux in fluxes)
+        assert abs(E - E_reference) < tol, f"bond_sign=+1 at Ly={max(Lys)}: E={E}, E_Iqbal={E_reference}"
+    return energies
+
+
 def StaticCorrelationsTests():
     Test120State(6, 6)
     Test120State(9, 9)
@@ -486,6 +671,8 @@ def StaticCorrelationsTests():
 
 
 if __name__ == "__main__":
+    TestZ2MeanFieldSpectrum()
+    TestZ2ProjectedStateSymmetries()
     TestHelicalCylinder()
     TestHelicalProjectionTranslation()
     TestZ2MeanFieldModel()

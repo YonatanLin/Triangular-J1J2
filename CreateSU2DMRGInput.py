@@ -42,17 +42,20 @@ DESCRIPTION_COLUMN = "description"  # optional last column
 CONDOR_CASES_FILENAME = "su2_dmrg_condor_cases.txt"
 
 
-# peak memory (maxrss_MB) of finite DMRG on the 144 sites of the triangular YC Lx 24 Ly 6 cylinder (J2 = 0.125):
-# 4727, 6767, 13838 MB at D = 500, 1000, 2000, fitted exactly by a + b D + c D^2
+# peak memory (maxrss_MB) of finite DMRG on the 144 sites of the triangular YC Lx 24 Ly 6 cylinder, 4 sweeps per D:
+#   J2 = 1:     4411, 6499, 10306, 30022, 59461 MB at D = 500, 1000, 2000, 4000, 6000
+#   J2 = 0.125: 4727, 6767, 13838 MB at D = 500, 1000, 2000 (more multiplets, ~1.4 times the D dependent part)
+# a + b D + c D^2 fitted (least squares) to J2 = 1, its D dependent part times 1.4 to cover J2 = 0.125
 FINITE_FIT_N_SITES = 144
-FINITE_FIT_MB = (3682.66, 1.09177, 1.99286e-3)  # a (julia and the compiled packages), b, c
+FINITE_FIT_MB = (3787.74, 1.4 * 0.766071, 1.4 * 1.422151e-3)  # a (julia and the packages), b, c
 
 
 def SU2DMRGMemoryMB(D_max, N_sites, bc_MPS):
     """ memory request of a run reaching bond dimension D_max (U(1) equivalent), N_sites in the (unit cell of the)
         MPS, with a margin of 1.3: julia and the compiled packages, plus the MPS, its environments and the DMRG
         temporaries, proportional to N_sites.
-        finite: the parabola FINITE_FIT_MB in D_max, measured on 144 sites up to D = 2000 (extrapolated beyond).
+        finite: the parabola FINITE_FIT_MB in D_max, measured on 144 sites up to D = 6000 (extrapolated beyond), the
+        larger memory of J2 = 0.125 (J2 = 1 takes ~1.4 times less above the ~3.8 GB of julia).
         infinite: 3.5 GB + 5e-5 D_max^2 MB per site of the unit cell, a rough extrapolation from the peak memory of
         IDMRG2 at D = 400, 800 on the 24 site unit cell of the Kagome Lx 2 Ly 4 cylinder, likely too large at large D.
         The peak memory is an upper bound (garbage not yet collected); check the maxrss_MB of the stages in

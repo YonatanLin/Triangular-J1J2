@@ -17,6 +17,8 @@ using JSON3
 using JLD2
 using LinearAlgebra
 using Printf
+using PrecompileTools: @setup_workload, @compile_workload
+import Logging
 
 export load_geometry, physical_space, j1j2_hamiltonian, initial_mps, run_finite_dmrg, run_infinite_dmrg, mps_sector,
        correlation_lengths, spin_correlations,
@@ -366,5 +368,44 @@ truncation to a bond dimension of at most D U(1) equivalent states (TensorKit's 
 dimension 2j+1, so D is comparable to tenpy's chi_max) and Schmidt values above svd_min (tenpy's svd_min)
 """
 truncation(D, svd_min) = truncrank(D) & trunctol(; atol=svd_min)
+
+# ---------------------------------------------------------------------------------------------------------------- #
+# precompilation: small finite and infinite runs as run_su2_dmrg.jl does them, so that the methods of the SU(2)
+# tensors are compiled once into the package cache (the ~minutes of compilation of every julia process before);
+# with both MPSKit schedulers (serial: 1 julia thread, dynamic: several)
+
+@setup_workload begin
+    geometries = joinpath(@__DIR__, "..", "geometries")
+    @compile_workload begin
+        Logging.with_logger(Logging.NullLogger()) do
+            redirect_stdout(devnull) do
+                for scheduler in (:serial, :dynamic)
+                    MPSKit.Defaults.set_scheduler!(scheduler)
+                    # verbosity 3: the log of every sweep, as run_su2_dmrg.jl
+                    for (name, run) in (("triangular_YC_finite_Lx3_Ly4.json",
+                                         geom -> run_finite_dmrg(geom, 0.125; D_list=[16, 32], sweeps_per_D=2,
+                                                                 verbosity=3)),
+                                        ("triangular_YC_infinite_Lx2_Ly4.json",
+                                         geom -> run_infinite_dmrg(geom, 0.125; D_list=[16, 32], iters_per_D=2,
+                                                                   verbosity=3)))
+                        geom = load_geometry(joinpath(geometries, name))
+                        ψ, _ = run(geom)
+                        energy_per_site(ψ, geom, 0.125)
+                        spin_correlations(ψ, geom.N_sites_correlations)
+                        if ψ isa InfiniteMPS
+                            mps_sector(ψ)
+                            entanglement_spectrum(ψ)
+                        end
+                        path = tempname() * ".jld2"  # the checkpoints of run_su2_dmrg.jl
+                        jldsave(path; psi=ψ)
+                        JLD2.load(path, "psi")
+                        rm(path)
+                    end
+                end
+                MPSKit.Defaults.set_scheduler!()
+            end
+        end
+    end
+end
 
 end # module

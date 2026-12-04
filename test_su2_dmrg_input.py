@@ -122,9 +122,15 @@ def test_memory_request():
     # quadratic in D at large D
     assert (infinite[3] - infinite[0]) / (infinite[2] - infinite[0]) == pytest.approx(4, rel=0.05)
     assert all(isinstance(m, int) for m in infinite)
-    # finite: 1.3 times the peak memory measured on the YC Lx 24 Ly 6 cylinder (144 sites)
-    for D, maxrss_MB in [(500, 4726.76), (1000, 6767.29), (2000, 13837.63)]:
-        assert SU2DMRGMemoryMB(D, 144, "finite") == pytest.approx(1.3 * maxrss_MB, rel=1e-3)
+    # finite: at least 1.3 times the peak memory measured on the YC Lx 24 Ly 6 cylinder (144 sites), J2 = 0.125 and 1,
+    # and not much more than that of J2 = 0.125 (the larger)
+    measured = {0.125: [(500, 4726.76), (1000, 6767.29), (2000, 13837.63)],
+                1.0: [(500, 4410.81), (1000, 6498.67), (2000, 10306.32), (4000, 30021.62), (6000, 59461.39)]}
+    for J2, points in measured.items():
+        for D, maxrss_MB in points:
+            assert SU2DMRGMemoryMB(D, 144, "finite") >= 1.3 * maxrss_MB, (J2, D)
+    for D, maxrss_MB in measured[0.125]:
+        assert SU2DMRGMemoryMB(D, 144, "finite") <= 1.3 * 1.05 * maxrss_MB, D
     finite = [SU2DMRGMemoryMB(D, 144, "finite") for D in Ds]
     assert finite == sorted(finite) and all(isinstance(m, int) for m in finite)
     # the D dependent part proportional to the number of sites
@@ -472,3 +478,42 @@ def test_correlations_output_infinite(tmp_path):
     np.savetxt(tmp_path / "spin_corr_x.csv", np.real(corrs["total"])[:8, :8])
     with pytest.raises(AssertionError):
         SU2CorrelationsOutput(str(tmp_path))
+
+
+BENCHMARK = CODE_DIR / "JobUtilities" / "BenchmarkSU2Threads.sh"
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_threads_benchmark(tmp_path):
+    # a fake julia that appends its arguments (one per line, then "@@") and prints the lines the summary collects
+    fake_julia = tmp_path / "julia"
+    fake_julia.write_text('#!/bin/bash\nprintf "%s\\n" "$@" @@ >> "$0_calls.txt"\n'
+                          'echo "DMRG2 cancel 1: err = 1e-6 time = 2 s"\n'
+                          'echo "D = 2000: E/N = -0.5, 3 s, max RSS 100 MB"\n', newline="\n")
+    fake_julia.chmod(0o755)
+    psi = tmp_path / "psi.jld2"
+    psi.write_text("state")
+    out_dir = tmp_path / "bench"
+    env = dict(os.environ, JULIA=fake_julia.as_posix(), JULIA_SETUP=(tmp_path / "no_setup.sh").as_posix())
+    result = subprocess.run([BASH, BENCHMARK.as_posix(), psi.as_posix(), "/c/geometry.json", "0.125", "2000", "16",
+                             "20000", out_dir.as_posix()], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert (out_dir / "psi_initial.jld2").read_text() == "state"  # a copy: a running job may overwrite psi.jld2
+    calls = [call.strip("\n").split("\n") for call in (tmp_path / "julia_calls.txt").read_text().split("@@")][:-1]
+    assert len(calls) == 4
+    settings = [(call[call.index("-t") + 1], call[call.index("--blas_threads") + 1], "--block_threads" in call)
+                for call in calls]
+    assert settings == [("16", "16", False), ("16", "1", False), ("16", "1", True), ("1", "16", False)]
+    for call, name in zip(calls, ["default", "blas1", "blas1_blocks", "julia1"]):
+        script = call.index((CODE_DIR / "SU2DMRG" / "run_su2_dmrg.jl").as_posix())
+        assert call[script + 1:script + 4] == ["/c/geometry.json", "0.125", (out_dir / name).as_posix()]
+        assert ["--D", "2000", "--iters", "1"] == call[call.index("--D"):call.index("--D") + 4]
+        assert call[call.index("--init") + 1] == (out_dir / "psi_initial.jld2").as_posix()
+        assert "--fresh" in call and "--no_corr" in call and "--heap-size-hint=18000M" in call
+    summary = result.stdout.split("summary")[1]
+    assert summary.count("DMRG2 cancel 1") == 4 and summary.count("D = 2000: E/N") == 4
+    # a subset of the settings
+    result = subprocess.run([BASH, BENCHMARK.as_posix(), psi.as_posix(), "/c/geometry.json", "0.125", "2000", "16",
+                             "20000", out_dir.as_posix()], env=dict(env, SETTINGS="julia1"), capture_output=True,
+                            text=True)
+    assert result.returncode == 0 and (tmp_path / "julia_calls.txt").read_text().count("@@") == 5

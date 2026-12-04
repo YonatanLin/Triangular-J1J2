@@ -2,7 +2,7 @@
 
 julia_version = "1.12.5"
 manifest_format = "2.0"
-project_hash = "832072b1b0b7d3775129cd1350788ee52308473d"
+project_hash = "9c3ec41e5420410142b0a9c74d463f0773a70cf3"
 
 [[deps.Accessors]]
 deps = ["CompositionsBase", "ConstructionBase", "Dates", "InverseFunctions", "MacroTools"]
@@ -548,6 +548,12 @@ version = "1.3.1"
 [[deps.SHA]]
 uuid = "ea8e919c-243c-51af-8825-aaa63cd721ce"
 version = "0.7.0"
+
+[[deps.SU2DMRG]]
+deps = ["JLD2", "JSON3", "MPSKit", "MPSKitModels", "TensorKit"]
+path = "."
+uuid = "3d2b9f6a-2439-42ec-8e8a-43e0924e5ca9"
+version = "0.1.0"
 
 [[deps.ScopedValues]]
 deps = ["HashArrayMappedTries", "Logging"]

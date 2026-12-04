@@ -1,0 +1,26 @@
+# threading benchmark of the SU(2) DMRG (BenchmarkSU2Threads.sh): one sweep from a saved state per thread setting,
+# all in one job. Set psi / geometry / J2 / D (the D of the saved state) and mem_MB (its peak memory, maxrss_MB in its
+# results.json, plus a margin), then: mkdir -p <out_dir>; condor_submit BenchmarkSU2Threads.sub
+# The summary is at the end of <out_dir>/benchmark.out; each setting's output in <out_dir>/<setting>/run.out.
+executable = /srv01/technion/yonlin/scripts/Triangular-J1J2/JobUtilities/BenchmarkSU2Threads.sh
+cpus = 16
+mem_MB = 20000
+root_dir = /storage/ph_keselman/yonlin/TriangularJ1J2
+case_dir = $(root_dir)/SU2Triangular_11_29/Lx_24_Ly_6_bc_op_YC/SU2_finite_J2_0.125_D_10000_iters_4
+psi = $(root_dir)/SU2ThreadBenchmark/psi_J2_0.125_D_2000.jld2
+geometry = $(case_dir)/geometry.json
+J2 = 0.125
+D = 2000
+out_dir = $(root_dir)/SU2ThreadBenchmark/J2_$(J2)_D_$(D)
+arguments = $(psi) $(geometry) $(J2) $(D) $(cpus) $(mem_MB) $(out_dir)
+
+log = $(out_dir)/benchmark.log
+output = $(out_dir)/benchmark.out
+error = $(out_dir)/benchmark.err
+
+request_cpus = $(cpus)
+request_memory = $(mem_MB)
+
+Initialdir = $(out_dir)
+universe = vanilla
+queue

@@ -6,8 +6,10 @@ exported from the tenpy model by `export_geometry.py`, and the julia code only s
 
 | file | |
 |---|---|
-| `SU2DMRG.jl` | the module: MPO, initial states (sectors), finite / infinite DMRG drivers, observables |
+| `src/SU2DMRG.jl` | the package SU2DMRG (this directory): MPO, initial states (sectors), finite / infinite DMRG drivers,
+  observables, and a precompile workload (small runs, compiled once into the package cache) |
 | `run_su2_dmrg.jl` | command line driver (options in its header), checkpoints after every stage and resumes |
+| `spin_correlations.jl` | `spin_corr_x.csv` of saved states (e.g. checkpoints of runs still going; `Analysis.PlotSU2SpinCorrelations`) |
 | `export_geometry.py` | geometry JSON of the tenpy model (`Kagome`, `YC`, `XC`) |
 | `correlations_output.py` | the spin correlation outputs and figures of the tenpy runs, from the run's `spin_corr_x.csv` |
 | `geometries/` | the geometries of the tests (exported by `export_geometry.py`) |
@@ -15,6 +17,7 @@ exported from the tenpy model by `export_geometry.py`, and the julia code only s
 | `../test_su2_dmrg_input.py` | tests of the geometry export, condor case files and job wrapper (pytest) |
 | `cluster_env/Project.toml` | the julia environment of the cluster runs (installed by the cluster admin) |
 | `../CreateSU2DMRGInput.py`, `../JobUtilities/SendJobsSU2DMRG.sub`, `../JobUtilities/RunSU2DMRG.sh` | condor runs |
+| `../JobUtilities/BenchmarkSU2Threads.sh`, `.sub` | one sweep from a saved state per thread setting (julia / BLAS / block threads) |
 
 Bond dimensions `D` are U(1) equivalent (each multiplet counts 2j+1), comparable to tenpy's `chi_max`.
 `sector` 0 / 1: integer / half integer spins on the bond between unit cells (infinite MPS). An SU(2) MPS of spin-1/2
@@ -25,20 +28,23 @@ the MPO handles.
 ## Local
 
 ```
-julia --project=. -e "using Pkg; Pkg.instantiate()"     # once
-julia --project=. -t 4 test/runtests.jl                    # tests (~20 min, mostly compilation)
+julia --project=. -e "using Pkg; Pkg.instantiate()"     # once; also precompiles SU2DMRG (~15 min, its workload)
+julia --project=. -t 4 test/runtests.jl                    # tests
 python export_geometry.py YC 2 6 infinite yc6.json         # any lattice of the tenpy runs (--bc, --remove_sites)
 julia --project=. -t 4 run_su2_dmrg.jl yc6.json 0.125 out --D 200,500 --iters 20 --sector 0
 ```
 
 ## Cluster (condor)
 
-1. Once: the cluster admin installs the packages of `cluster_env/Project.toml` (instructions in it) into a depot the
-   compute nodes see. Then check with `julia --project=SU2DMRG/cluster_env -t 4 SU2DMRG/test/runtests.jl`
-   (after `source /Local/ph_keselman/julia-1.10.4/bin/setup.sh; export JULIA_DEPOT_PATH="$HOME/.julia:$JULIA_DEPOT_PATH"`:
-   the shared depot isn't writable, julia writes its logs and compile caches to the first depot). Without a
-   `cluster_env/Manifest.toml`, write one from the installed packages only (no downloads), in `cluster_env`:
-   `julia --project=. -e 'using Pkg; Pkg.offline(true); Pkg.resolve()'`. `JobUtilities/RunSU2DMRG.sh` sources the setup
+1. Once: the cluster admin installs the packages of `cluster_env/Project.toml` into a depot the compute nodes see.
+   Then, after `source /Local/ph_keselman/julia-1.10.4/bin/setup.sh; export JULIA_DEPOT_PATH="$HOME/.julia:$JULIA_DEPOT_PATH"`
+   (the shared depot isn't writable; julia writes its logs and compile caches to the first depot), in `cluster_env`:
+   `julia --project=. -e 'using Pkg; Pkg.offline(true); Pkg.develop(path=".."); Pkg.precompile()'`. This writes
+   `cluster_env/Manifest.toml` from the installed packages only (no downloads), with SU2DMRG from the directory above,
+   and compiles SU2DMRG with its workload (~15 min) into `~/.julia/compiled`, so that the jobs don't compile it.
+   **After a change of `src/SU2DMRG.jl`** (e.g. a `git pull`) run `Pkg.precompile()` there again before submitting
+   jobs: otherwise the first jobs compile it (one at a time, the others wait). Check with
+   `julia --project=SU2DMRG/cluster_env -t 4 SU2DMRG/test/runtests.jl`. `JobUtilities/RunSU2DMRG.sh` sources the setup
    script, puts `~/.julia` first on the depot path, and runs the correlation output with the python of the tenpy runs
    (`/Local/ph_keselman/anaconda3/envs/tenpy/bin/python`); change `JULIA_SETUP` / `PYTHON` at its top if they move.
 2. In the results root directory (`root_dir` of the .sub), with an input file like
@@ -72,8 +78,11 @@ released after a memory hold, with more memory: `condor_qedit <id> RequestMemory
 continues after the last finished stage. To go on to larger D, add a run with `init` the `psi.jld2` of the finished
 one and `D_list` the new bond dimensions only.
 
-Each julia process compiles for ~7-10 minutes (mostly on one core) before the first stage finishes, and takes ~3.5 GB
-before the MPS gets large. The memory request of `CreateSU2DMRGInput.SU2DMRGMemoryMB` (1.3 times the expected peak) is,
-for finite runs, a parabola in D fitted to the peak memory of the YC Lx 24 Ly 6 cylinder up to D = 2000 (scaled by the
+`run.out` has a line per sweep (MPSKit's `DMRG2 n: ... err = ... time = ...`; the last sweep of a stage,
+`DMRG2 cancel` or `DMRG2 conv` if it converged, with the time of the whole stage) and one per stage (`D = ...`).
+With SU2DMRG precompiled (its workload), a julia process starts in ~30-50 s and takes ~1 GB before the MPS gets
+large (without it: ~7-10 minutes of compilation, mostly on one core, and ~3.5 GB).
+The memory request of `CreateSU2DMRGInput.SU2DMRGMemoryMB` (1.3 times the expected peak) is,
+for finite runs, a parabola in D fitted to the peak memory of the YC Lx 24 Ly 6 cylinder up to D = 6000 (scaled by the
 number of sites), and for infinite runs a rough extrapolation from small D: check `maxrss_MB` of the stages in
 `results.json` of the first large D runs.

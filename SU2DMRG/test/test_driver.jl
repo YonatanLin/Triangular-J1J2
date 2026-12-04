@@ -18,6 +18,8 @@ Random.seed!(20261128)  # the random initial states
     # sweeps per D: one number for all, or one per D (in any order of the options); 10 by default
     @test parse_args(["g.json", "0", "out", "--iters", "4,3,2", "--D", "10,20,30"])["iters"] == [4, 3, 2]
     @test parse_args(["g.json", "0", "out", "--D", "10,20"])["iters"] == [10, 10]
+    @test parse_args(["g.json", "0", "out"])["verbosity"] == 3  # the time of every sweep
+    @test parse_args(["g.json", "0", "out", "--verbosity", "1"])["verbosity"] == 1
     @test_throws AssertionError parse_args(["g.json", "0", "out", "--D", "10,20", "--iters", "4,3,2"])
 end
 

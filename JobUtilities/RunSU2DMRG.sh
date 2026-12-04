@@ -34,7 +34,9 @@ if [ -f "$JULIA_SETUP" ]; then
 else
     echo "no julia setup script $JULIA_SETUP, using the julia on the PATH"
 fi
-export JULIA_DEPOT_PATH="${JULIA_USER_DEPOT:-$HOME/.julia}:$JULIA_DEPOT_PATH"
+# condor jobs have no HOME: the home directory from the passwd entry then
+user_home=${HOME:-$(getent passwd "$(id -un)" | cut -d: -f6)}
+export JULIA_DEPOT_PATH="${JULIA_USER_DEPOT:-$user_home/.julia}:$JULIA_DEPOT_PATH"
 set -e
 # both checked before the (long) julia run, so that a wrong path fails right away
 command -v "$JULIA" > /dev/null || { echo "no julia: $JULIA"; exit 1; }

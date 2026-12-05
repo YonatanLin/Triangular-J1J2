@@ -534,6 +534,11 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
         flux = model_params["flux"] * pi
         particle_hole = model_params["particle_hole"]
         self.init_MPO = init_MPO
+        # NNN hopping, added to the Hamiltonian matrix by AddPathNNNHopping (not a term of the tenpy model)
+        self.nnn_hopping = float(model_params.get("nnn_hopping", 0.0))
+        assert self.nnn_hopping == 0.0 or not init_MPO, "the NNN hopping is not part of the H MPO"
+        # magnitude of the hopping on the YC bonds around the cylinder (e2), relative to the e1, e2 - e1 bonds
+        circ_hopping = float(model_params.get("circ_hopping", 1.0))
         lat = self.lat
         bc = lat.boundary_conditions
         # the flux per unit cell of the Lx x Ly cylinder (not N_sites / unit cell size, which is smaller with removed
@@ -557,6 +562,8 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
             assert monopole_Q == 0, "monopole flux is not implemented for the helical cylinder"
         if not YC:
             assert (abs(dphi) < 1e-15)
+        assert circ_hopping == 1.0 or (YC and not helical), \
+            "the hopping anisotropy is implemented for the (non helical) YC cylinder, whose e2 bonds go around it"
 
         Lx, Ly = lat.Ls[0], lat.Ls[1]
         bc_x, bc_y = bc[0], bc[1]
@@ -588,7 +595,7 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
             if abs(dy) < 1e-15:
                 strength = strength_x
             elif np.sign(dx) == np.sign(dy):
-                strength = strength_y
+                strength = circ_hopping * strength_y  # the e2 bonds (around the YC cylinder)
             else:
                 XC_sgn = -1 if (geometry == "XC" and dr[0] >= 1) else 1
                 strength = XC_sgn * strength_diag
@@ -967,6 +974,54 @@ def CalculateExactCMatrixForPiFlux(gs_manifold_index, model_params, model_type,
                                                   abs_magz=abs_magz, results_dir=results_dir, debug=debug)
 
 
+# YC lattice NNN bond dr -> its intermediate NN step d1 (dr = d1 + (dr - d1)): of the two common nearest neighbors
+# of a NNN pair, the one with the larger physical x (basis a1 = (1, 0), a2 = (1/2, sqrt(3)/2)), a choice independent
+# of the orientation of the bond, so that the NNN hoppings defined by the NN paths are hermitian
+YC_NNN_PATH_STEPS = {(1, 1): (1, 0), (-1, 2): (0, 1), (-2, 1): (-1, 1)}
+
+
+def YCSiteIndex(lat, x, y, u):
+    """ MPS index of the site (x, y, u) of the (non helical) YC lattice lat, wrapped around the cylinder (and along it
+        if periodic), None if off an open lattice """
+    Lx, Ly = lat.Ls
+    if lat.boundary_conditions[0] != "periodic" and not (0 <= x < Lx):
+        return None
+    return lat.lat2mps_idx((x % Lx, y % Ly, u))
+
+
+def AddPathNNNHopping(H, lat, nnn_hopping, particle_hole):
+    """
+        Returns H plus a NNN hopping of amplitude nnn_hopping on the triangular YC lattice lat of the pi flux ansatz:
+        the up spinon amplitude of the NNN bond i -> j is nnn_hopping * H_ik * H_kj (/|H_ik H_kj|), with k the common
+        nearest neighbor of YC_NNN_PATH_STEPS, so that it inherits the gauge (pi flux signs, flux through the cylinder,
+        monopole phases) of the NN hoppings H; in the particle-hole representation the down holes get the
+        corresponding -conj of the down spinon amplitude, which is -nnn_hopping * H_ik * H_kj of the hole block.
+        The NNN triangles (i, k, j) then carry no flux, the other half of each NNN rhombus pi.
+        NNN bonds whose path leaves an open lattice are left out (only at the open ends of a finite chain).
+    """
+    assert nnn_hopping != 0.0
+    assert not isinstance(lat, TriangularXC), "path NNN hopping is implemented for YC only"
+    assert lat.boundary_conditions[1] == "periodic", "path NNN hopping is not implemented for the helical cylinder"
+
+    H_nnn = np.zeros_like(H, dtype=np.complex128)
+    for i in range(lat.N_sites):
+        x, y, u = lat.mps2lat_idx(i)
+        hole = particle_hole and getParticleHoleHoppingSign(u) < 0
+        for dr, d1 in YC_NNN_PATH_STEPS.items():
+            k = YCSiteIndex(lat, x + d1[0], y + d1[1], u)
+            j = YCSiteIndex(lat, x + dr[0], y + dr[1], u)
+            if k is None or j is None:
+                continue
+            path = H[i, k] * H[k, j]
+            assert abs(abs(path) - 1.0) < 1e-12, "path NNN hopping expects unit NN amplitudes"
+            amp = (-1 if hole else 1) * nnn_hopping * path
+            H_nnn[i, j] += amp
+            H_nnn[j, i] += np.conj(amp)
+    H = H + H_nnn
+    assert (np.abs(H - np.conj(np.transpose(H))) < 1e-14).all()
+    return H
+
+
 def SymmetricSpinBlockSpectrum(H, tol):
     """ whether the up spin block H[0::2, 0::2] of the spin block diagonal H has a spectrum symmetric about 0 """
     assert (np.max(np.abs(H[0::2, 1::2])) < 1e-14), "H should be spin block diagonal"
@@ -1012,6 +1067,9 @@ def CalculateExactCMatrixForMeanFieldModel(model, model_type, gs_manifold_index,
             plt.show()
 
     H = CreateHamiltonianMatrixFromCouplingsList(model, lat.N_sites, dtype=np.complex128)
+    nnn_hopping = getattr(model, "nnn_hopping", 0.0)
+    if nnn_hopping != 0.0:
+        H = AddPathNNNHopping(H, lat, nnn_hopping, particle_hole)
     e, v = eigh(H)
 
     Lx, Ly = lat.Ls
@@ -1165,17 +1223,33 @@ class GutzwillerLatticeSpec:
 class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
     results_dir_name = "MonopoleCondensateGutzwiller/"
 
-    def __init__(self, geometry, model_type, z2_bond_sign=1, helical=False, remove_sites=None):
+    def __init__(self, geometry, model_type, z2_bond_sign=1, helical=False, remove_sites=None, nnn_hopping=0.0,
+                 circ_hopping=1.0):
         """ helical: the helical YC cylinder YCLy-1, see helical_bc_shift
             remove_sites: the spin sites removed from the finite cylinder (Main.ParseRemovedSites), the fermion lattice
-                          without both flavors of each """
+                          without both flavors of each
+            nnn_hopping: NNN hopping of the Dirac pi flux ansatz (AddPathNNNHopping). Disabled: any nonzero value
+                         raises, since the path choice of AddPathNNNHopping breaks the mirror exchanging the e1 and
+                         e2 - e1 bonds.
+            circ_hopping: magnitude of the hopping on the bonds around the YC cylinder (e2) of the Dirac pi flux
+                          ansatz, relative to the e1 and e2 - e1 bonds (1: isotropic) """
         assert (geometry == "XC" or geometry == "YC")
         assert not helical or geometry == "YC", "the helical cylinder is implemented for YC only"
+        if float(nnn_hopping) != 0.0:
+            raise NotImplementedError("the NNN hopping of the pi flux ansatz is disabled: AddPathNNNHopping breaks "
+                                      "the mirror exchanging the e1 and e2 - e1 bonds")
+        circ_hopping = float(circ_hopping)
+        if circ_hopping != 1.0:
+            assert model_type == model_type_dirac, "the hopping anisotropy is implemented for the Dirac pi flux ansatz"
+            assert geometry == "YC" and not helical, \
+                "the hopping anisotropy is implemented for the (non helical) YC cylinder, whose e2 bonds go around it"
         self.geometry = geometry
         self.model_type = model_type
         self.z2_bond_sign = z2_bond_sign
         self.helical = helical
         self.remove_sites = None if RemovedSitesDisabled(remove_sites) else remove_sites
+        self.nnn_hopping = 0.0
+        self.circ_hopping = circ_hopping
 
     def fermion_lattice(self, site, Lx, Ly, spinfull, bc_MPS, bc=None):
         if bc is None:
@@ -1193,7 +1267,8 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
     def mean_field_params(self, flux, monopole_Q, particle_hole):
         assert not self.helical or monopole_Q == 0, "monopole flux is not implemented for the helical cylinder"
         if self.model_type == model_type_dirac:
-            return {"init_H_MPO": False, "monopole_Q": monopole_Q, "flux": flux, "particle_hole": particle_hole}
+            return {"init_H_MPO": False, "monopole_Q": monopole_Q, "flux": flux, "particle_hole": particle_hole,
+                    "nnn_hopping": self.nnn_hopping, "circ_hopping": self.circ_hopping}
         elif self.model_type == model_type_Z2:
             assert particle_hole, "Z2 ansatz with pairing needs the particle-hole representation"
             model_params = Z2MeanFieldModelOptimalQSL(self.z2_bond_sign, flux=flux)
@@ -1231,7 +1306,8 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
         return CreateGutzwillerCaseDir(main_results_dir, Lx, Ly, chi_max, flux, self.geometry, bc_MPS,
                                        gs_manifold_index, self.model_type, norm_magz, monopole_Q,
                                        z2_bond_sign=z2_bond_sign, helical=self.helical,
-                                       remove_sites=self.remove_sites, **suffix_kwargs)
+                                       remove_sites=self.remove_sites, nnn_hopping=self.nnn_hopping,
+                                       circ_hopping=self.circ_hopping, **suffix_kwargs)
 
 
 class KagomeGutzwillerSpec(GutzwillerLatticeSpec):
@@ -1697,15 +1773,20 @@ def XYJastrowTrotterSteps(v, trotter_res):
 
 
 def SpinonTriangularLatticeMeanFieldGutzwillerProjection(Ly, geometry, bc_MPS, gs_manifold_index, model_type,
-                                                         z2_bond_sign=1, helical=False, remove_sites=None, **kwargs):
+                                                         z2_bond_sign=1, helical=False, remove_sites=None,
+                                                         nnn_hopping=0.0, circ_hopping=1.0, **kwargs):
     """
         SpinonMeanFieldGutzwillerProjection of the triangular lattice ansatz of model_type.
         z2_bond_sign: sign of the bond amplitudes relative to mu, zeta in the Z2 ansatz (see Z2MeanFieldModel).
         helical: the helical YC cylinder YCLy-1 (see helical_bc_shift), YC only, without monopole flux.
         remove_sites: spin sites removed from the finite cylinder (Main.ParseRemovedSites; "edges": the odd sector),
                       the mean field ansatz on the fermion lattice without both flavors of each.
+        nnn_hopping: NNN hopping of the Dirac pi flux ansatz, disabled (see TriangularGutzwillerSpec).
+        circ_hopping: hopping around the YC cylinder (e2 bonds) of the Dirac pi flux ansatz, relative to the other
+                      NN bonds.
     """
-    spec = TriangularGutzwillerSpec(geometry, model_type, z2_bond_sign, helical, remove_sites)
+    spec = TriangularGutzwillerSpec(geometry, model_type, z2_bond_sign, helical, remove_sites, nnn_hopping,
+                                    circ_hopping)
     SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, **kwargs)
 
 

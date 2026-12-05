@@ -661,6 +661,174 @@ def Z2CylinderEnergyVsIqbal(Lys=(4, 6), Lx=2, fluxes=(0, 1), bond_signs=(1, -1),
     return energies
 
 
+def PiFluxMeanFieldHamiltonian(Lx, Ly, bc, flux, nnn_hopping=0.0, monopole_Q=0, circ_hopping=1.0):
+    """
+        (lat, H0, H) of the Dirac pi flux mean field model on the spinfull YC lattice (particle-hole representation),
+        with the hopping circ_hopping on the e2 bonds: H0 without and H with the NNN hopping of AddPathNNNHopping.
+    """
+    from Gutzwiller import MonopoleCondensatePiFluxModel, AddPathNNNHopping
+    lat = BuildTriangularLattice(Lx, Ly, FermionSite(conserve="N"), "finite", bc=list(bc), geometry="YC",
+                                 spinfull_fermions=True)
+    model = MonopoleCondensatePiFluxModel({"lattice": lat, "flux": flux, "init_H_MPO": False,
+                                           "monopole_Q": monopole_Q, "particle_hole": True,
+                                           "circ_hopping": circ_hopping})
+    H0 = CreateHamiltonianMatrixFromCouplingsList(model, lat.N_sites, dtype=np.complex128)
+    H = AddPathNNNHopping(H0, lat, nnn_hopping, True) if nnn_hopping != 0.0 else H0
+    return lat, H0, H
+
+
+def TestPiFluxNNNTriangleFluxes(tol=1e-12):
+    """
+        Test of the NNN hopping of the Dirac pi flux ansatz (AddPathNNNHopping): the NNN hopping is nonzero only on
+        NNN pairs (6 per bulk site of each spin block), and of each NNN rhombus (i, k, j, k') the triangle through the
+        path site k carries no flux, the other one pi: for the up spinons H_ik H_kj H_ji = nnn_hopping and
+        H_ik' H_k'j H_ji = -nnn_hopping, for the down holes (-conj of the down spinons) the opposite signs. On open and
+        periodic cylinders, flux 0 / pi through the cylinder, and both signs of the NNN hopping. With a monopole flux
+        only the zero flux of the path triangle is checked (the rhombus then has pi plus the monopole flux).
+    """
+    from Gutzwiller import YC_NNN_PATH_STEPS, YCSiteIndex
+    cases = [(8, 6, ("periodic", "periodic"), 0.0, 0), (8, 6, ("periodic", "periodic"), 1.0, 0),
+             (6, 8, ("open", "periodic"), 0.0, 0), (6, 8, ("open", "periodic"), 1.0, 0),
+             (6, 6, ("open", "periodic"), 0.0, 1)]
+    for Lx, Ly, bc, flux, monopole_Q in cases:
+        for nnn_hopping in (0.1, -0.3):
+            lat, H0, H = PiFluxMeanFieldHamiltonian(Lx, Ly, bc, flux, nnn_hopping, monopole_Q)
+            H_nnn = H - H0
+            n_checked = 0
+            nnn_pairs = set()
+            for i in range(lat.N_sites):
+                x, y, u = lat.mps2lat_idx(i)
+                spin_sign = 1 if u == 0 else -1  # u = 1: the particle-hole transformed down spins
+                for dr, d1 in YC_NNN_PATH_STEPS.items():
+                    d1_other = (dr[0] - d1[0], dr[1] - d1[1])  # the other corner of the rhombus i, k, j, k'
+                    j = YCSiteIndex(lat, x + dr[0], y + dr[1], u)
+                    k = YCSiteIndex(lat, x + d1[0], y + d1[1], u)
+                    k_other = YCSiteIndex(lat, x + d1_other[0], y + d1_other[1], u)
+                    if j is None or k is None or k_other is None:
+                        continue
+                    nnn_pairs.update({(i, j), (j, i)})
+                    loop_path = H[i, k] * H[k, j] * H[j, i]
+                    loop_other = H[i, k_other] * H[k_other, j] * H[j, i]
+                    assert abs(loop_path - spin_sign * nnn_hopping) < tol, \
+                        (f"Lx={Lx}, Ly={Ly}, bc={bc}, flux={flux}, Q={monopole_Q}, t2={nnn_hopping}: site {(x, y, u)} "
+                         f"dr={dr}, path triangle product {loop_path}")
+                    # with a monopole flux the rhombus has pi plus the monopole flux per rhombus, so only Q = 0 has
+                    # exactly pi in the other triangle
+                    assert monopole_Q != 0 or abs(loop_other + spin_sign * nnn_hopping) < tol, \
+                        (f"Lx={Lx}, Ly={Ly}, bc={bc}, flux={flux}, Q={monopole_Q}, t2={nnn_hopping}: site {(x, y, u)} "
+                         f"dr={dr}, other triangle product {loop_other}")
+                    n_checked += 1
+            nonzero = {(i, j) for i, j in zip(*np.nonzero(np.abs(H_nnn) > tol))}
+            assert nonzero <= nnn_pairs, f"NNN hopping on non NNN pairs: {sorted(nonzero - nnn_pairs)[:5]}"
+            assert np.max(np.abs(H_nnn[0::2, 1::2])) < tol, "NNN hopping mixes the spin blocks"
+            if bc[0] == "periodic":
+                assert n_checked == 3 * lat.N_sites
+                assert np.all(np.sum(np.abs(H_nnn) > tol, axis=1) == 6), "a site without its 6 NNN bonds"
+    print("TestPiFluxNNNTriangleFluxes finished successfully")
+
+
+def PiFluxBlochSpectrum(Lx, Ly, flux, nnn_hopping=0.0, circ_hopping=1.0):
+    """
+        Up spinon spectrum of the Dirac pi flux ansatz on the periodic Lx x Ly YC torus (Lx even), from the 2 x 2 Bloch
+        Hamiltonian of the two column sublattices s = x mod 2, in the gauge (written out here, not read off the code)
+        H_{r, r + dr} = h_dr(s) of the up block:
+            NN:  (1, 0): 1,  (0, 1): circ_hopping (-1)^(s+1),  (-1, 1): (-1)^s
+            NNN: t2 times the product along the path of YC_NNN_PATH_STEPS (for circ_hopping = 1):
+                 (1, 1) via (1, 0): (-1)^s,  (-1, 2) via (0, 1): -1,  (-2, 1) via (-1, 1): (-1)^s
+        flux = 1 (pi through the cylinder) shifts the k_2 grid by half a step.
+        H(k)_{s, s'} = sum_dr h_dr(s) exp(i k.dr) over s' = s + dr_x mod 2, plus h.c.; k.dr = k1 dr_x + k2 dr_y with
+        k1 = 2 pi m / Lx, m in [0, Lx / 2) (the reduced zone of the doubled unit cell), k2 = 2 pi (n + flux / 2) / Ly.
+    """
+    assert Lx % 2 == 0
+    assert nnn_hopping == 0.0 or circ_hopping == 1.0, "the NNN path hopping needs unit NN amplitudes"
+    hops = {(1, 0): lambda s: 1.0, (0, 1): lambda s: circ_hopping * (-1) ** (s + 1), (-1, 1): lambda s: (-1) ** s,
+            (1, 1): lambda s: nnn_hopping * (-1) ** s, (-1, 2): lambda s: -nnn_hopping,
+            (-2, 1): lambda s: nnn_hopping * (-1) ** s}
+    energies = []
+    for m in range(Lx // 2):
+        for n in range(Ly):
+            k1, k2 = 2 * pi * m / Lx, 2 * pi * (n + flux / 2) / Ly
+            Hk = np.zeros((2, 2), dtype=np.complex128)
+            for dr, h in hops.items():
+                for s in (0, 1):
+                    term = h(s) * np.exp(1j * (k1 * dr[0] + k2 * dr[1]))
+                    Hk[s, (s + dr[0]) % 2] += term
+                    Hk[(s + dr[0]) % 2, s] += np.conj(term)
+            energies.extend(np.linalg.eigvalsh(Hk))
+    return np.sort(energies)
+
+
+def _AssertSpectrumIsBloch(H, Lx, Ly, flux, tol, nnn_hopping=0.0, circ_hopping=1.0):
+    """ the up spinon spectrum of H is PiFluxBlochSpectrum, the down hole spectrum minus it; returns the up spectrum """
+    e_up = np.linalg.eigvalsh(H[0::2, 0::2])
+    e_hole = np.linalg.eigvalsh(H[1::2, 1::2])
+    e_bloch = PiFluxBlochSpectrum(Lx, Ly, flux, nnn_hopping, circ_hopping)
+    assert np.max(np.abs(e_up - e_bloch)) < tol, \
+        (f"Lx={Lx}, Ly={Ly}, flux={flux}, t2={nnn_hopping}, t_circ={circ_hopping}: spectrum differs from the Bloch "
+         f"one by {np.max(np.abs(e_up - e_bloch)):.2e}")
+    assert np.max(np.abs(e_hole + e_up[::-1])) < tol, "the hole spectrum is not minus the up one"
+    return e_up
+
+
+def TestPiFluxNNNBlochSpectrum(tol=1e-11):
+    """
+        Test of the NNN hopping of the Dirac pi flux ansatz: on periodic YC tori the up spinon spectrum of the model
+        (CreateHamiltonianMatrixFromCouplingsList + AddPathNNNHopping) equals the Bloch spectrum PiFluxBlochSpectrum,
+        which pins the gauge and the sign convention of nnn_hopping, and the down holes have minus that spectrum.
+        Also checks that the NNN hopping makes the flat k2 = 0, pi bands of the gapped sector of Ly = 2 mod 4 dispersive.
+    """
+    for Lx, Ly in ((8, 6), (10, 8), (6, 10)):
+        for flux in (0.0, 1.0):
+            for nnn_hopping in (0.0, 0.1, -0.23):
+                _, _, H = PiFluxMeanFieldHamiltonian(Lx, Ly, ("periodic", "periodic"), flux, nnn_hopping)
+                _AssertSpectrumIsBloch(H, Lx, Ly, flux, tol, nnn_hopping=nnn_hopping)
+
+    # flat bands: the k2 = 0, pi channels of the gapped sector of Ly = 6 (flux 0) are flat at +-2 sqrt(2) without
+    # the NNN hopping, dispersive with it
+    Lx, Ly = 20, 6
+    for nnn_hopping, flat in ((0.0, True), (0.1, False)):
+        e = PiFluxBlochSpectrum(Lx, Ly, 0.0, nnn_hopping)
+        degeneracy = np.max(np.unique(np.round(e, 8), return_counts=True)[1])
+        assert (degeneracy >= Lx) == flat, f"t2={nnn_hopping}: largest degeneracy {degeneracy}"
+    print("TestPiFluxNNNBlochSpectrum finished successfully")
+
+
+def TestPiFluxCircumferenceAnisotropy(tol=1e-11):
+    """
+        Test of the hopping anisotropy of the Dirac pi flux ansatz (circ_hopping on the e2 bonds around the YC
+        cylinder): on periodic YC tori the up spinon spectrum of the model equals the Bloch spectrum PiFluxBlochSpectrum
+        with the e2 hopping scaled, and the down holes have minus that spectrum. The Dirac nodes at k2 = +-pi/2 do not
+        move with the anisotropy, so the zero modes of the sectors whose k2 grid hits them (and k1 grid, Lx = 0 mod 4)
+        are there for every circ_hopping. On an open cylinder the e2 bonds have magnitude circ_hopping, the e1 and
+        e2 - e1 bonds 1.
+    """
+    from Gutzwiller import YCSiteIndex
+    for Lx, Ly in ((8, 6), (10, 8), (6, 10), (8, 8)):
+        for flux in (0.0, 1.0):
+            n_zero_modes = {}
+            for circ_hopping in (1.0, 0.5, 0.2, 1.7):
+                _, _, H = PiFluxMeanFieldHamiltonian(Lx, Ly, ("periodic", "periodic"), flux,
+                                                     circ_hopping=circ_hopping)
+                e_up = _AssertSpectrumIsBloch(H, Lx, Ly, flux, tol, circ_hopping=circ_hopping)
+                n_zero_modes[circ_hopping] = int(np.sum(np.abs(e_up) < 1e-9))
+            assert len(set(n_zero_modes.values())) == 1, \
+                f"Lx={Lx}, Ly={Ly}, flux={flux}: zero modes change with the anisotropy {n_zero_modes}"
+            # nodes at k1 = pi/2 (m = Lx/4) and k2 = pi/2 (n + flux/2 = Ly/4)
+            nodes_on_grid = (Lx % 4 == 0) and ((Ly / 4 - flux / 2) % 1 == 0)
+            assert (n_zero_modes[1.0] > 0) == nodes_on_grid, \
+                f"Lx={Lx}, Ly={Ly}, flux={flux}: {n_zero_modes[1.0]} zero modes"
+
+    Lx, Ly, circ_hopping = 6, 6, 0.4
+    lat, _, H = PiFluxMeanFieldHamiltonian(Lx, Ly, ("open", "periodic"), 1.0, circ_hopping=circ_hopping)
+    for i in range(lat.N_sites):
+        x, y, u = lat.mps2lat_idx(i)
+        for dr, magnitude in (((1, 0), 1.0), ((0, 1), circ_hopping), ((-1, 1), 1.0)):
+            j = YCSiteIndex(lat, x + dr[0], y + dr[1], u)
+            if j is not None:
+                assert abs(abs(H[i, j]) - magnitude) < tol, f"site {(x, y, u)}, bond {dr}: |H_ij| = {abs(H[i, j])}"
+    print("TestPiFluxCircumferenceAnisotropy finished successfully")
+
+
 def StaticCorrelationsTests():
     Test120State(6, 6)
     Test120State(9, 9)
@@ -671,6 +839,9 @@ def StaticCorrelationsTests():
 
 
 if __name__ == "__main__":
+    TestPiFluxNNNTriangleFluxes()
+    TestPiFluxNNNBlochSpectrum()
+    TestPiFluxCircumferenceAnisotropy()
     TestZ2MeanFieldSpectrum()
     TestZ2ProjectedStateSymmetries()
     TestHelicalCylinder()

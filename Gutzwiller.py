@@ -30,7 +30,8 @@ from Main import (AbsMagzFromNormMagz, BuildTriangularLattice, TriangularXC, LxI
                   calculateStructureFactorAtSpecialPoints, getTriangularLatticeSpecielBzPoints, KagomeSpecialBzPoints,
                   BuildKagomeLattice, PlotKagomeBrillouinZone, glob_results_dir, code_dir, meetings_dir,
                   model_type_dirac, model_type_Z2, pauli_x, pauli_y, pauli_z, ResolveJastrowTrotterRes,
-                  ResolveVirtualParity, RemovedSitesDisabled)
+                  ResolveVirtualParity, RemovedSitesDisabled, GUTZ_METHOD_TEMFPY, GUTZ_METHOD_FACTORIZED,
+                  ResolveSectorChiMax)
 
 svd_min_slater_default = 5e-7
 jastrow_default_total_trunc = 1.e-5
@@ -1365,8 +1366,9 @@ def GetTriangularFluxSlaterMPS(Lx, Ly, spinfull, site, geometry, slater_trunc_pa
 
 def GetFluxSlaterMPS(spec, Lx, Ly, spinfull, site, slater_trunc_par, bc_MPS, gs_manifold_index, flux=0.0,
                      particle_hole=True, norm_magz=0., monopole_Q=0, iMPS_Lx_factor=Lx_short_factor_temfpy_iMPS,
-                     results_dir=None):
-    """ Slater determinant (i)MPS of the mean field ansatz of the GutzwillerLatticeSpec spec """
+                     results_dir=None, build_mps=True):
+    """ Slater determinant (i)MPS of the mean field ansatz of the GutzwillerLatticeSpec spec
+        build_mps: False skips the MPS of a finite chain (returns None for it), for callers that only need C """
     zero_energy_tol = 1e3 * slater_trunc_par["degeneracy_tol"]
     spec.check_dimensions(Lx, Ly)
 
@@ -1389,8 +1391,11 @@ def GetFluxSlaterMPS(spec, Lx, Ly, spinfull, site, slater_trunc_par, bc_MPS, gs_
                                                             zero_energy_tol=zero_energy_tol, abs_magz=abs_magz,
                                                             results_dir=results_dir)
 
+        if not build_mps:
+            return None, C, lattice
         psi_from_slater = slater.C_to_MPS(C, trunc_par=slater_trunc_par)
     else:
+        assert build_mps, "the iMPS is always built"
         abs_magz_unitcell = AbsMagzFromNormMagz(norm_magz, lat_finite.N_sites // 2)
         Q_unitcell = model_params.get("monopole_Q", 0)
 
@@ -1795,13 +1800,64 @@ def SpinonKagomeMeanFieldGutzwillerProjection(Ly, bc_MPS, gs_manifold_index, **k
     SpinonMeanFieldGutzwillerProjection(KagomeGutzwillerSpec(), Ly, bc_MPS, gs_manifold_index, **kwargs)
 
 
+FACTORIZED_DIAGNOSTICS_FILE = "factorized_diagnostics.json"
+
+
+def SectorCorrelationMatricesFromParticleHole(C, tol=1e-10):
+    """
+        The up and down spinon correlation matrices (C_sigma[i, j] = <f^dag_{j sigma} f_{i sigma}>, spin site order) of
+        the particle-hole correlation matrix C of the fermion lattice, whose sites are the (up spinon, down hole) pairs of
+        each spin site (h_i = f^dag_{i down}). The hole block is <h^dag_j h_i> = delta_ij - C_down[j, i], so
+        C_down = 1 - C_hole^T. Raises NotImplementedError if C couples the two blocks (pairing, or zero modes occupied
+        in spin-mixing combinations), which the factorized projection cannot handle.
+    """
+    C = np.asarray(C)
+    off_diagonal = np.max(np.abs(C[0::2, 1::2])) if C.shape[0] > 1 else 0.0
+    if off_diagonal > tol:
+        raise NotImplementedError(f"C couples the up spinons and the down holes (max |C_up,hole| = {off_diagonal:.2e}): "
+                                  "pairing or spin-mixing zero modes, not supported by the factorized projection")
+    C_up = C[0::2, 0::2]
+    C_down = np.eye(C.shape[0] // 2) - C[1::2, 1::2].T
+    return C_up, C_down
+
+
+def FactorizedGutzwillerProjection(C, chi_max, sector_chi_max, svd_min, results_dir, max_sweeps=10, tol=1e-10):
+    """
+        Gutzwiller projection of the U(1) mean field state of the particle-hole correlation matrix C (finite chain) by
+        the factorized route (factorized_gutzwiller): one Slater MPS per spin sector with bond dimension sector_chi_max
+        (ResolveSectorChiMax), zip-up projection and a variational fit to a spin MPS of bond dimension chi_max. Never
+        forms the interleaved 2L-site MPS. Returns the normalized, Sz conserving MPS (the basis of
+        temfpy.gutzwiller.abrikosov_ph) and saves the diagnostics to results_dir/FACTORIZED_DIAGNOSTICS_FILE.
+    """
+    import json
+    from factorized_gutzwiller import projected_spin_mps_from_C
+
+    sector_chi_max = ResolveSectorChiMax(sector_chi_max, chi_max)
+    C_up, C_down = SectorCorrelationMatricesFromParticleHole(C)
+    sector_trunc = {"chi_max": sector_chi_max, "svd_min": svd_min, "degeneracy_tol": 1e-12}
+    psi, diag = projected_spin_mps_from_C(C_up, C_down, sector_trunc, chi_P=chi_max, method="fit",
+                                          max_sweeps=max_sweeps, tol=tol)
+    diag["sector_chi_max"] = sector_chi_max
+    print(f"factorized Gutzwiller projection: N_up={diag['N_up']}, N_down={diag['N_dn']}, sector chi "
+          f"{diag['chi0_up']}/{diag['chi0_dn']} (max {sector_chi_max}), projected chi {diag['chi_P']} (max {chi_max}), "
+          f"overlap history {diag['overlap_history']}, timings {diag['timings']}")
+    with open(results_dir + FACTORIZED_DIAGNOSTICS_FILE, "w") as f:
+        json.dump(diag, f, indent=2, default=lambda x: x.tolist() if hasattr(x, "tolist") else float(x))
+    return psi
+
+
 def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=6, chi_max=3000, flux=0.0,
                                         norm_magz=0.0, monopole_Q=0, iMPS_Lx_factor=Lx_short_factor_temfpy_iMPS,
                                         svd_min=None, jastrow_nn_zz=0.0, jastrow_chi_max=None, jastrow_nn_xy=0.0,
-                                        jastrow_trotter_res=None, virtual_parity=None):
+                                        jastrow_trotter_res=None, virtual_parity=None, gutz_method=GUTZ_METHOD_TEMFPY,
+                                        sector_chi_max=None):
     """
         Gutzwiller projected mean field ansatz of the GutzwillerLatticeSpec spec, with an optional Jastrow factor, and
         its spin correlations.
+        gutz_method: GUTZ_METHOD_TEMFPY: the Slater MPS of the interleaved (up spinon, down hole) chain with bond
+                     dimension chi_max, then temfpy's abrikosov_ph. GUTZ_METHOD_FACTORIZED: FactorizedGutzwillerProjection
+                     (finite MPS, U(1) ansatz without pairing), whose projected MPS has bond dimension chi_max.
+        sector_chi_max: bond dimension of each spin sector Slater MPS of the factorized projection (ResolveSectorChiMax).
         virtual_parity: fermion number parity of the virtual legs kept in the projected iMPS (see iMPSAbrikosovPH),
                         None means Main.VIRTUAL_PARITY_DEFAULT (0 for finite MPS, which only have the even sector).
         jastrow_nn_zz: v of the Jastrow factor exp(-v sum_<ij> Sz_i Sz_j) applied after the projection (0 = none).
@@ -1814,6 +1870,9 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
     """
     assert jastrow_nn_zz == 0.0 or jastrow_nn_xy == 0.0, "only one of the zz and xy Jastrow factors is supported"
     jastrow_trotter_res = ResolveJastrowTrotterRes(jastrow_trotter_res)
+    assert gutz_method in (GUTZ_METHOD_TEMFPY, GUTZ_METHOD_FACTORIZED), f"unknown gutz_method {gutz_method}"
+    factorized = (gutz_method == GUTZ_METHOD_FACTORIZED)
+    assert not factorized or bc_MPS == "finite", "the factorized projection is implemented for finite MPS only"
 
     print(f"norm_magz: {norm_magz}")
     site = FermionSite(conserve='N')
@@ -1829,7 +1888,8 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
         results_dir = spec.case_dir(gutzwiller_results_dir, Lx, Ly, chi_max, flux, bc_MPS, gs_manifold_index,
                                     norm_magz, monopole_Q, svd_min=svd_min, jastrow_nn_zz=jastrow_nn_zz,
                                     jastrow_chi_max=jastrow_chi_max, jastrow_nn_xy=jastrow_nn_xy,
-                                    jastrow_trotter_res=jastrow_trotter_res, virtual_parity=virtual_parity)
+                                    jastrow_trotter_res=jastrow_trotter_res, virtual_parity=virtual_parity,
+                                    gutz_method=gutz_method, sector_chi_max=sector_chi_max)
     else:
         results_dir = "./"
     assert((bc_MPS == "finite") or (bc_MPS == "infinite"))
@@ -1845,36 +1905,40 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
     psi_pi_flux, C, fermion_lat = GetFluxSlaterMPS(spec, Lx, Ly, spinfull, site, slater_trunc_par, bc_MPS,
                                                    gs_manifold_index, flux=flux, particle_hole=particle_hole,
                                                    norm_magz=norm_magz, monopole_Q=monopole_Q,
-                                                   iMPS_Lx_factor=iMPS_Lx_factor, results_dir=results_dir)
+                                                   iMPS_Lx_factor=iMPS_Lx_factor, results_dir=results_dir,
+                                                   build_mps=not factorized)
     # np.savetxt(results_dir + "C_slater.csv", C)
 
-    if debug and finite:
-        mean_field_params = spec.mean_field_params(flux, monopole_Q, particle_hole)
-        mean_field_params.update({"lattice": spec.fermion_lattice(site, Lx, Ly, spinfull, bc_MPS),
-                                  "init_H_MPO": True})
-        mean_field_model = spec.mean_field_model(mean_field_params)
-
-        fig, ax_lat = plt.subplots(figsize=(6,5))
-        PlotModelHoppingsByPhase(mean_field_model, ax_lat, plot_order=False)
-        if local:
-            plt.show()
-
-        print(f"energy per mode of the mean field gs = "
-              f"{mean_field_model.H_MPO.expectation_value(psi_pi_flux) / (0.5 * mean_field_model.lat.N_sites)}")
-
-    psi_pi_flux.canonical_form()
-        
-    RescaleMPSForGutzwiller(psi_pi_flux)
-
-    if particle_hole:
-        if finite:
-            gutz.abrikosov_ph(psi_pi_flux, inplace=True)
-        else:
-            iMPSAbrikosovPH(psi_pi_flux, virtual_parity)
-
+    if factorized:
+        psi_pi_flux = FactorizedGutzwillerProjection(C, chi_max, sector_chi_max, svd_min, results_dir)
     else:
-        assert(finite)
-        gutz.abrikosov(psi_pi_flux, inplace=True)
+        if debug and finite:
+            mean_field_params = spec.mean_field_params(flux, monopole_Q, particle_hole)
+            mean_field_params.update({"lattice": spec.fermion_lattice(site, Lx, Ly, spinfull, bc_MPS),
+                                      "init_H_MPO": True})
+            mean_field_model = spec.mean_field_model(mean_field_params)
+
+            fig, ax_lat = plt.subplots(figsize=(6,5))
+            PlotModelHoppingsByPhase(mean_field_model, ax_lat, plot_order=False)
+            if local:
+                plt.show()
+
+            print(f"energy per mode of the mean field gs = "
+                  f"{mean_field_model.H_MPO.expectation_value(psi_pi_flux) / (0.5 * mean_field_model.lat.N_sites)}")
+
+        psi_pi_flux.canonical_form()
+
+        RescaleMPSForGutzwiller(psi_pi_flux)
+
+        if particle_hole:
+            if finite:
+                gutz.abrikosov_ph(psi_pi_flux, inplace=True)
+            else:
+                iMPSAbrikosovPH(psi_pi_flux, virtual_parity)
+
+        else:
+            assert(finite)
+            gutz.abrikosov(psi_pi_flux, inplace=True)
 
     # the spin lattice of the projected MPS: same geometry and bc as the fermion lattice, grouping its (up, down)
     # site pairs gives this ordering

@@ -113,6 +113,27 @@ def _IsDefaultIntParam(value):
     return value is None or str(value) == "None" or int(value) == 0
 
 
+GUTZ_METHOD_TEMFPY = "temfpy"
+GUTZ_METHOD_FACTORIZED = "factorized"
+
+
+def ResolveSectorChiMax(sector_chi_max, chi_max):
+    """ bond dimension of each spin sector Slater MPS of the factorized Gutzwiller projection (values may be strings of
+        an input file); None: ceil(sqrt(chi_max)), the sector bond dimension whose product chi_up * chi_down matches the
+        interleaved MPS of the TeMFpy route """
+    if sector_chi_max is None or str(sector_chi_max) == "None":
+        return int(np.ceil(np.sqrt(int(chi_max))))
+    return int(sector_chi_max)
+
+
+def GutzMethodDirTag(gutz_method, sector_chi_max, chi_max):
+    """ _fact_chi0_<sector chi> for the factorized Gutzwiller projection, nothing for the default TeMFpy route """
+    if gutz_method is None or str(gutz_method) in ("None", GUTZ_METHOD_TEMFPY):
+        return ""
+    assert str(gutz_method) == GUTZ_METHOD_FACTORIZED, f"unknown gutz_method {gutz_method}"
+    return f"_fact_chi0_{ResolveSectorChiMax(sector_chi_max, chi_max)}"
+
+
 def GsIndexDirTag(gs_manifold_index):
     """ the _gsindex_<i> tag of a Gutzwiller case dir name, left out for the default gs_manifold_index 0 """
     return "" if _IsDefaultIntParam(gs_manifold_index) else f"_gsindex_{gs_manifold_index}"
@@ -156,11 +177,13 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
                           gs_manifold_index, model_type, norm_magz, monopole_Q, svd_min=None,
                           jastrow_nn_zz=0.0, jastrow_chi_max=None, jastrow_nn_xy=0.0, jastrow_trotter_res=None,
                           z2_bond_sign=None, virtual_parity=None, helical=False, remove_sites=None, nnn_hopping=0.0,
-                          circ_hopping=1.0):
+                          circ_hopping=1.0, gutz_method=None, sector_chi_max=None):
     # helical: the helical YC cylinder, YCLy-1 in the notation of He et al., PRX 7, 031020 (2017)
     # nnn_hopping: NNN hopping of the Dirac pi flux ansatz, _tnnn_<nnn_hopping> at the end when nonzero
     # circ_hopping: hopping around the YC cylinder relative to the other NN bonds, _tcirc_<circ_hopping> at the end
     #               when not 1
+    # gutz_method, sector_chi_max: _fact_chi0_<sector chi> at the very end for the factorized projection
+    #                              (GutzMethodDirTag)
     # remove_sites: _rm_<remove_sites> after the gsindex (validated by ParseRemovedSites, before any job is sent)
     # the default gs_manifold_index and monopole_Q (0) are left out (GsIndexDirTag, GutzwillerCaseNameSuffix); the dirs
     # of the runs from before keep them, see PostProcess.DropDefaultTagsFromDirNames
@@ -185,6 +208,7 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
         case_name += f"_tnnn_{float(nnn_hopping)}"
     if circ_hopping is not None and float(circ_hopping) != 1.0:
         case_name += f"_tcirc_{float(circ_hopping)}"
+    case_name += GutzMethodDirTag(gutz_method, sector_chi_max, chi_max)
 
     case_name += "/"
     return main_results_dir + case_name

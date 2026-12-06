@@ -92,14 +92,19 @@ gutzwiller_input_params = [
     ("helical", parse_bool, False),
     ("remove_sites", optional_str, None),  # None: the full cylinder; edges: one spin site (both fermion flavors)
                                            # removed on each open edge, the odd sector (see Main.ParseRemovedSites)
-    ("circ_hopping", float, 1.0)  # Dirac pi flux ansatz: hopping around the YC cylinder (e2 bonds) relative to the
-                                  # other NN bonds
+    ("circ_hopping", float, 1.0),  # Dirac pi flux ansatz: hopping around the YC cylinder (e2 bonds) relative to the
+                                   # other NN bonds
+    ("gutz_method", str, "temfpy"),  # temfpy: abrikosov_ph of the interleaved Slater MPS (bond dimension chi_max);
+                                     # factorized: per spin sector Slater MPS, zip-up + variational fit to chi_max
+                                     # (Gutzwiller.FactorizedGutzwillerProjection, finite MPS only)
+    ("sector_chi_max", optional_int, None)  # factorized: bond dimension of each sector Slater MPS, None: ceil(sqrt(
+                                            # chi_max)) (Main.ResolveSectorChiMax)
 ]
 
 # the Kagome Gutzwiller run has the triangular parameters without the triangular geometry, ansatz choice, site
-# removal and hopping anisotropy, in the same order
+# removal, hopping anisotropy and projection method, in the same order
 triangular_only_gutzwiller_params = ("geometry", "model_type", "z2_bond_sign", "helical", "remove_sites",
-                                     "circ_hopping")
+                                     "circ_hopping", "gutz_method", "sector_chi_max")
 kagome_gutzwiller_input_params = [param for param in gutzwiller_input_params
                                   if param[0] not in triangular_only_gutzwiller_params]
 

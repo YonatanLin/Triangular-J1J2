@@ -7,9 +7,11 @@
 #   julia --project=. -e 'using Pkg; Pkg.offline(true); Pkg.develop(path=".."); Pkg.precompile()'
 # which writes Manifest.toml here from the installed versions (no downloads), with SU2DMRG from the directory above,
 # and compiles SU2DMRG (its precompile workload: ~10-15 min) into ~/.julia/compiled, so that the jobs don't.
+# MKL: run_su2_dmrg.jl uses it instead of OpenBLAS when the environment has it (SU2DMRG_BLAS=openblas: OpenBLAS).
 [deps]
 JLD2 = "033835bb-8acc-5ee8-8aae-3f567f8a3819"
 JSON3 = "0f8b85d8-7281-11e9-16c2-39a750bddbf1"
+MKL = "33e6dc65-8f57-5167-99aa-e5a354878fb2"
 MPSKit = "bb1c41ca-d63c-52ed-829e-0820dda26502"
 MPSKitModels = "ca635005-6f8c-4cd1-b51d-8491250ef2ab"
 SU2DMRG = "3d2b9f6a-2439-42ec-8e8a-43e0924e5ca9"

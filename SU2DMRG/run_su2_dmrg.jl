@@ -30,6 +30,10 @@ using SU2DMRG  # the package of this directory (src/SU2DMRG.jl): --project=. her
 using MPSKit, TensorKit
 using JLD2, JSON3
 using LinearAlgebra: BLAS
+# MKL instead of OpenBLAS where the environment has it (cluster_env); SU2DMRG_BLAS=openblas keeps OpenBLAS
+if !isnothing(Base.find_package("MKL")) && get(ENV, "SU2DMRG_BLAS", "") != "openblas"
+    using MKL
+end
 using Printf
 using Logging: ConsoleLogger, global_logger
 
@@ -120,8 +124,10 @@ function main(args)
     global_logger(ConsoleLogger(stdout))  # MPSKit's log of the sweeps into the run's output, with the stages
     println("$(geom.lattice) J1-J2 SU(2) DMRG: $(geom.bc_MPS), Lx = $(geom.Lx), Ly = $(geom.Ly), $(geom.N_sites) sites, ",
             "J2 = $J2, D = $(opts["D"])")
-    println("julia threads: $(Threads.nthreads()), BLAS threads: $(BLAS.get_num_threads()), ",
-            "block threads: $(opts["block_threads"])")
+    blas_libs = join(unique(basename(lib.libname) for lib in BLAS.get_config().loaded_libs), ", ")
+    gc_threads = isdefined(Threads, :ngcthreads) ? Threads.ngcthreads() : "?"
+    println("julia threads: $(Threads.nthreads()), GC threads: $gc_threads, ",
+            "BLAS threads: $(BLAS.get_num_threads()) ($blas_libs), block threads: $(opts["block_threads"])")
     flush(stdout)
 
     ψ0, stages = opts["fresh"] ? (nothing, Any[]) : load_checkpoint(out_dir, opts["D"])

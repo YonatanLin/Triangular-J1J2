@@ -307,14 +307,16 @@ function run_finite_dmrg(geom::Geometry, J2::Real; D_list=[50, 100, 200], svd_mi
     for (D, sweeps) in zip(D_list, per_stage(sweeps_per_D, D_list))
         alg = DMRG2(; trscheme=truncation(D, svd_min), maxiter=sweeps, tol=tol,
                     verbosity=verbosity)
-        t = @elapsed ψ, envs, δ = find_groundstate(ψ, H, alg)
+        stats = @timed ψ, envs, δ = find_groundstate(ψ, H, alg)
+        t, t_gc = stats.time, stats.gctime  # t_gc: the garbage collection's part of t
         E = real(expectation_value(ψ, H, envs)) / geom.N_sites
         Dmult, Du1 = bond_dimensions(ψ)
         mem = maxrss_MB()
-        @printf("D = %d: E/N = %.12f, max bond: %d multiplets (%d U(1) states), δ = %.2e, %.0f s, max RSS %.0f MB\n",
-                D, E, maximum(Dmult), maximum(Du1), δ, t, mem)
+        @printf("D = %d: E/N = %.12f, max bond: %d multiplets (%d U(1) states), δ = %.2e, %.0f s (GC %.0f s), max RSS %.0f MB\n",
+                D, E, maximum(Dmult), maximum(Du1), δ, t, t_gc, mem)
         flush(stdout)
-        push!(log, (D=D, iters=sweeps, E=E, Dmult=maximum(Dmult), DU1=maximum(Du1), delta=δ, time=t, maxrss_MB=mem))
+        push!(log, (D=D, iters=sweeps, E=E, Dmult=maximum(Dmult), DU1=maximum(Du1), delta=δ, time=t, gc_time=t_gc,
+                    maxrss_MB=mem))
         isnothing(on_stage) || on_stage(ψ, log)
     end
     return ψ, log
@@ -333,21 +335,22 @@ function run_infinite_dmrg(geom::Geometry, J2::Real; D_list=[50, 100, 200], svd_
     for (D, iters) in zip(D_list, per_stage(iters_per_D, D_list))
         alg = IDMRG2(; trscheme=truncation(D, svd_min), maxiter=iters, tol=tol,
                      verbosity=verbosity)
-        t = @elapsed begin
+        stats = @timed begin
             ψ, envs, δ = find_groundstate(ψ, H, alg)
             if vumps
                 ψ, envs, δ = find_groundstate(ψ, H, VUMPS(; maxiter=50, tol=tol, verbosity=verbosity))
             end
         end
+        t, t_gc = stats.time, stats.gctime
         E = energy_per_site_mpo(ψ, H, geom)
         Dmult, Du1 = bond_dimensions(ψ)
         ξ = correlation_lengths(ψ)
         mem = maxrss_MB()
-        @printf("D = %d: E/N = %.12f, max bond: %d multiplets (%d U(1) states), ξ(S=0) = %.3f, ξ(S=1) = %.3f sites, δ = %.2e, %.0f s, max RSS %.0f MB\n",
-                D, E, maximum(Dmult), maximum(Du1), ξ.S0, ξ.S1, δ, t, mem)
+        @printf("D = %d: E/N = %.12f, max bond: %d multiplets (%d U(1) states), ξ(S=0) = %.3f, ξ(S=1) = %.3f sites, δ = %.2e, %.0f s (GC %.0f s), max RSS %.0f MB\n",
+                D, E, maximum(Dmult), maximum(Du1), ξ.S0, ξ.S1, δ, t, t_gc, mem)
         flush(stdout)
         push!(log, (D=D, iters=iters, E=E, Dmult=maximum(Dmult), DU1=maximum(Du1), xi_S0=ξ.S0, xi_S1=ξ.S1, delta=δ,
-                    time=t, maxrss_MB=mem))
+                    time=t, gc_time=t_gc, maxrss_MB=mem))
         isnothing(on_stage) || on_stage(ψ, log)
     end
     return ψ, log

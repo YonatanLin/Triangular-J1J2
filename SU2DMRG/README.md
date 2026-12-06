@@ -17,7 +17,7 @@ exported from the tenpy model by `export_geometry.py`, and the julia code only s
 | `../test_su2_dmrg_input.py` | tests of the geometry export, condor case files and job wrapper (pytest) |
 | `cluster_env/Project.toml` | the julia environment of the cluster runs (installed by the cluster admin) |
 | `../CreateSU2DMRGInput.py`, `../JobUtilities/SendJobsSU2DMRG.sub`, `../JobUtilities/RunSU2DMRG.sh` | condor runs |
-| `../JobUtilities/BenchmarkSU2Threads.sh`, `.sub` | one sweep from a saved state per thread setting (julia / BLAS / block threads) |
+| `../JobUtilities/BenchmarkSU2Threads.sh`, `.sub` | one sweep from a saved state per setting (julia / BLAS / GC / block threads, MKL / OpenBLAS) |
 
 Bond dimensions `D` are U(1) equivalent (each multiplet counts 2j+1), comparable to tenpy's `chi_max`.
 `sector` 0 / 1: integer / half integer spins on the bond between unit cells (infinite MPS). An SU(2) MPS of spin-1/2
@@ -47,6 +47,9 @@ julia --project=. -t 4 run_su2_dmrg.jl yc6.json 0.125 out --D 200,500 --iters 20
    `julia --project=SU2DMRG/cluster_env -t 4 SU2DMRG/test/runtests.jl`. `JobUtilities/RunSU2DMRG.sh` sources the setup
    script, puts `~/.julia` first on the depot path, and runs the correlation output with the python of the tenpy runs
    (`/Local/ph_keselman/anaconda3/envs/tenpy/bin/python`); change `JULIA_SETUP` / `PYTHON` at its top if they move.
+   `cluster_env` has MKL, which `run_su2_dmrg.jl` loads instead of OpenBLAS where the environment has it (not the local
+   one; `SU2DMRG_BLAS=openblas` keeps OpenBLAS). Its library is downloaded the first time it is loaded, which the
+   admin did once into the shared depot. `run.out` names the BLAS library in use.
 2. In the results root directory (`root_dir` of the .sub), with an input file like
    ```
    lattice Lx Ly bc bc_MPS J2 sector D_list iters svd_min init remove_sites
@@ -79,7 +82,8 @@ continues after the last finished stage. To go on to larger D, add a run with `i
 one and `D_list` the new bond dimensions only.
 
 `run.out` has a line per sweep (MPSKit's `DMRG2 n: ... err = ... time = ...`; the last sweep of a stage,
-`DMRG2 cancel` or `DMRG2 conv` if it converged, with the time of the whole stage) and one per stage (`D = ...`).
+`DMRG2 cancel` or `DMRG2 conv` if it converged, with the time of the whole stage) and one per stage (`D = ...`, with
+the stage's time and the garbage collection's part of it, `gc_time` in `results.json`).
 With SU2DMRG precompiled (its workload), a julia process starts in ~30-50 s and takes ~1 GB before the MPS gets
 large (without it: ~7-10 minutes of compilation, mostly on one core, and ~3.5 GB).
 The memory request of `CreateSU2DMRGInput.SU2DMRGMemoryMB` (1.3 times the expected peak) is,

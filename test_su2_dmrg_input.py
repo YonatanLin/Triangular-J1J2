@@ -485,9 +485,11 @@ BENCHMARK = CODE_DIR / "JobUtilities" / "BenchmarkSU2Threads.sh"
 
 @pytest.mark.skipif(BASH is None, reason="no bash")
 def test_threads_benchmark(tmp_path):
-    # a fake julia that appends its arguments (one per line, then "@@") and prints the lines the summary collects
+    # a fake julia that appends its BLAS choice and arguments (one per line, then "@@") and prints the lines the summary
+    # collects
     fake_julia = tmp_path / "julia"
-    fake_julia.write_text('#!/bin/bash\nprintf "%s\\n" "$@" @@ >> "$0_calls.txt"\n'
+    fake_julia.write_text('#!/bin/bash\nprintf "%s\\n" "SU2DMRG_BLAS=$SU2DMRG_BLAS" "$@" @@ >> "$0_calls.txt"\n'
+                          'echo "julia threads: 1, GC threads: 1, BLAS threads: 16 (libmkl_rt.so)"\n'
                           'echo "DMRG2 cancel 1: err = 1e-6 time = 2 s"\n'
                           'echo "D = 2000: E/N = -0.5, 3 s, max RSS 100 MB"\n', newline="\n")
     fake_julia.chmod(0o755)
@@ -500,20 +502,26 @@ def test_threads_benchmark(tmp_path):
     assert result.returncode == 0, result.stderr
     assert (out_dir / "psi_initial.jld2").read_text() == "state"  # a copy: a running job may overwrite psi.jld2
     calls = [call.strip("\n").split("\n") for call in (tmp_path / "julia_calls.txt").read_text().split("@@")][:-1]
-    assert len(calls) == 4
-    settings = [(call[call.index("-t") + 1], call[call.index("--blas_threads") + 1], "--block_threads" in call)
-                for call in calls]
-    assert settings == [("16", "16", False), ("16", "1", False), ("16", "1", True), ("1", "16", False)]
-    for call, name in zip(calls, ["default", "blas1", "blas1_blocks", "julia1"]):
+    names = ["openblas", "mkl", "mkl_gc", "mkl_half", "mkl_quarter"]  # the default settings
+    assert len(calls) == len(names)
+    settings = [(call[0], call[call.index("-t") + 1], call[call.index("--blas_threads") + 1],
+                 [a for a in call if a.startswith("--gcthreads")]) for call in calls]
+    assert settings == [("SU2DMRG_BLAS=openblas", "1", "16", []), ("SU2DMRG_BLAS=mkl", "1", "16", []),
+                        ("SU2DMRG_BLAS=mkl", "1", "16", ["--gcthreads=8"]),
+                        ("SU2DMRG_BLAS=mkl", "1", "8", ["--gcthreads=4"]),
+                        ("SU2DMRG_BLAS=mkl", "1", "4", ["--gcthreads=2"])]
+    for call, name in zip(calls, names):
         script = call.index((CODE_DIR / "SU2DMRG" / "run_su2_dmrg.jl").as_posix())
         assert call[script + 1:script + 4] == ["/c/geometry.json", "0.125", (out_dir / name).as_posix()]
         assert ["--D", "2000", "--iters", "1"] == call[call.index("--D"):call.index("--D") + 4]
         assert call[call.index("--init") + 1] == (out_dir / "psi_initial.jld2").as_posix()
         assert "--fresh" in call and "--no_corr" in call and "--heap-size-hint=18000M" in call
     summary = result.stdout.split("summary")[1]
-    assert summary.count("DMRG2 cancel 1") == 4 and summary.count("D = 2000: E/N") == 4
-    # a subset of the settings
+    assert all(summary.count(line) == len(names) for line in ("julia threads:", "DMRG2 cancel 1", "D = 2000: E/N"))
+    # a subset of the settings, one of the earlier ones (julia threads, block threads)
     result = subprocess.run([BASH, BENCHMARK.as_posix(), psi.as_posix(), "/c/geometry.json", "0.125", "2000", "16",
-                             "20000", out_dir.as_posix()], env=dict(env, SETTINGS="julia1"), capture_output=True,
-                            text=True)
-    assert result.returncode == 0 and (tmp_path / "julia_calls.txt").read_text().count("@@") == 5
+                             "20000", out_dir.as_posix()], env=dict(env, SETTINGS="blas1_blocks"),
+                            capture_output=True, text=True)
+    assert result.returncode == 0 and (tmp_path / "julia_calls.txt").read_text().count("@@") == len(names) + 1
+    call = (tmp_path / "julia_calls.txt").read_text().split("@@")[-2].strip("\n").split("\n")
+    assert call[0] == "SU2DMRG_BLAS=mkl" and call[call.index("-t") + 1] == "16" and "--block_threads" in call

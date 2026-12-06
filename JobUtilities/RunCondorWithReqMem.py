@@ -88,7 +88,7 @@ def dmrgMem(params_dict):
     chi, finite, area = params_dict["chi"], params_dict["finite"], params_dict["area"]
     chi_factor = 2e-7 * chi**2
     if finite=="finite":
-        chi_factor *= 0.5
+        chi_factor *= 0.8
     mem_req = chi_factor * area * 1024
     return round(mem_req)
 

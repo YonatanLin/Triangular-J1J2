@@ -93,8 +93,11 @@ def dmrgMem(params_dict):
     return round(mem_req)
 
 def gutzwillerMem(params_dict):
+    # GB per chi^2 * area: the peaks of the PiFluxGutzwiller_10_31 runs (infinite YC, Ly 6-9, chi 8000-25000, real and
+    # complex) are 1.95e-8 - 2.70e-8; 3.2e-8 leaves ~18% above the largest (condor samples MemoryUsage only every
+    # few minutes, so the true peak can be higher). 15e-9 got runs held on memory.
     chi, area = params_dict["chi"],  params_dict["area"]
-    chi_factor = 15e-9 * chi**2
+    chi_factor = 3.2e-8 * chi**2
     return ((chi_factor * area) + 1) * 1024
 
 

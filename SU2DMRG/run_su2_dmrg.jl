@@ -26,7 +26,15 @@
 # whole lattice for finite, a window of the iMPS for infinite), in the format of the tenpy runs (np.loadtxt), from
 # which correlations_output.py makes their other correlation outputs and figures.
 
-using SU2DMRG  # the package of this directory (src/SU2DMRG.jl): --project=. here, cluster_env on the cluster
+# SU2DMRG (src/SU2DMRG.jl): the package where the environment has it (--project=. here, precompiled), else its source
+# (cluster_env on the cluster: nothing is compiled into the cluster's depot, which isn't writable; julia compiles it in
+# the run, a few minutes)
+if isnothing(Base.find_package("SU2DMRG"))
+    include(joinpath(@__DIR__, "src", "SU2DMRG.jl"))
+    using .SU2DMRG
+else
+    using SU2DMRG
+end
 using MPSKit, TensorKit
 using JLD2, JSON3
 using LinearAlgebra: BLAS

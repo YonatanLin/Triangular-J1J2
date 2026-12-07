@@ -36,16 +36,16 @@ julia --project=. -t 4 run_su2_dmrg.jl yc6.json 0.125 out --D 200,500 --iters 20
 
 ## Cluster (condor)
 
-1. Once: the cluster admin installs the packages of `cluster_env/Project.toml` into a depot the compute nodes see.
-   Then, after `source /Local/ph_keselman/julia-1.10.4/bin/setup.sh; export JULIA_DEPOT_PATH="$HOME/.julia:$JULIA_DEPOT_PATH"`
-   (the shared depot isn't writable; julia writes its logs and compile caches to the first depot), in `cluster_env`:
-   `julia --project=. -e 'using Pkg; Pkg.offline(true); Pkg.develop(path=".."); Pkg.precompile()'`. This writes
-   `cluster_env/Manifest.toml` from the installed packages only (no downloads), with SU2DMRG from the directory above,
-   and compiles SU2DMRG with its workload (~15 min) into `~/.julia/compiled`, so that the jobs don't compile it.
-   **After a change of `src/SU2DMRG.jl`** (e.g. a `git pull`) run `Pkg.precompile()` there again before submitting
-   jobs: otherwise the first jobs compile it (one at a time, the others wait). Check with
-   `julia --project=SU2DMRG/cluster_env -t 4 SU2DMRG/test/runtests.jl`. `JobUtilities/RunSU2DMRG.sh` sources the setup
-   script, puts `~/.julia` first on the depot path, and runs the correlation output with the python of the tenpy runs
+1. Once: the cluster admin installs and precompiles the packages of `cluster_env/Project.toml` (those of SU2DMRG and
+   `run_su2_dmrg.jl`, and MKL) into the shared depot, which isn't writable for the users. Then, after
+   `source /Local/ph_keselman/julia-1.10.4/bin/setup.sh` (it sets julia's depots: don't set `JULIA_DEPOT_PATH`
+   yourself, the admin's rule), in `cluster_env`: `rm -f Manifest.toml` and
+   `JULIA_PKG_PRECOMPILE_AUTO=0 julia --project=. -e 'using Pkg; Pkg.offline(true); Pkg.instantiate()'`. This writes
+   `cluster_env/Manifest.toml` from the installed packages only (no downloads, nothing compiled); again after a change
+   of the packages of `cluster_env/Project.toml`. SU2DMRG isn't a package there: `run_su2_dmrg.jl` includes
+   `src/SU2DMRG.jl` from the source, which julia compiles in each run (a few minutes at its start, and ~2.5 GB more
+   memory than precompiled), so nothing is written to the depot.
+   `JobUtilities/RunSU2DMRG.sh` sources the setup script and runs the correlation output with the python of the tenpy runs
    (`/Local/ph_keselman/anaconda3/envs/tenpy/bin/python`); change `JULIA_SETUP` / `PYTHON` at its top if they move.
    `cluster_env` has MKL, which `run_su2_dmrg.jl` loads instead of OpenBLAS where the environment has it (not the local
    one; `SU2DMRG_BLAS=openblas` keeps OpenBLAS). Its library is downloaded the first time it is loaded, which the
@@ -68,7 +68,9 @@ julia --project=. -t 4 run_su2_dmrg.jl yc6.json 0.125 out --D 200,500 --iters 20
    `python <code>/CreateSU2DMRGInput.py SU2DMRG_<date>/ input.txt` creates the case directories (named as the tenpy
    ones, with `geometry.json`) and `su2_dmrg_condor_cases.txt` (with the memory request of each run).
 3. `condor_submit <code>/JobUtilities/SendJobsSU2DMRG.sub` (or set `root_dir` with `JobUtilities/RunCondor.py`).
-   `cpus` in the .sub sets the julia and BLAS threads.
+   `cpus` in the .sub (16) sets the julia and BLAS threads, and cpus / 2 garbage collector threads: the fastest
+   setting of `BenchmarkSU2Threads.sh` (YC6x24, J2 = 0.125, D = 2000, one sweep on 16 cpus: OpenBLAS 6776 s, MKL
+   3441 s, MKL with 8 GC threads 2338 s; with 8 cpus 2560 s, with 4 cpus 3860 s).
 
 Each case directory gets `psi.jld2` and `results.json` after every stage. At the end the julia run writes
 `spin_corr_x.csv` (⟨S_i.S_j⟩ of all pairs, on the lattice of the tenpy runs: the whole cylinder for finite, a window
@@ -84,8 +86,8 @@ one and `D_list` the new bond dimensions only.
 `run.out` has a line per sweep (MPSKit's `DMRG2 n: ... err = ... time = ...`; the last sweep of a stage,
 `DMRG2 cancel` or `DMRG2 conv` if it converged, with the time of the whole stage) and one per stage (`D = ...`, with
 the stage's time and the garbage collection's part of it, `gc_time` in `results.json`).
-With SU2DMRG precompiled (its workload), a julia process starts in ~30-50 s and takes ~1 GB before the MPS gets
-large (without it: ~7-10 minutes of compilation, mostly on one core, and ~3.5 GB).
+With SU2DMRG precompiled (its workload; locally), a julia process starts in ~30-50 s and takes ~1 GB before the MPS
+gets large; from its source (the cluster runs) ~7-10 minutes of compilation, mostly on one core, and ~3.5 GB.
 The memory request of `CreateSU2DMRGInput.SU2DMRGMemoryMB` (1.3 times the expected peak) is,
 for finite runs, a parabola in D fitted to the peak memory of the YC Lx 24 Ly 6 cylinder up to D = 6000 (scaled by the
 number of sites), and for infinite runs a rough extrapolation from small D: check `maxrss_MB` of the stages in

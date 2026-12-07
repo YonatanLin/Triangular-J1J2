@@ -18,7 +18,7 @@
 # default: openblas mkl mkl_gc mkl_half mkl_quarter) runs a subset. Each setting is a run_su2_dmrg.jl run in out_dir/<name> with
 # --iters 1: its run.out has MPSKit's line of the sweep ("DMRG2 cancel 1: ... time = ...") and the stage line
 # ("D = ...: ..., <seconds> s, max RSS ..."; the stage also builds the environments of the initial state).
-# The julia setup as in RunSU2DMRG.sh (JULIA_SETUP, JULIA_USER_DEPOT, JULIA).
+# The julia setup as in RunSU2DMRG.sh (JULIA_SETUP, JULIA).
 JULIA_SETUP=${JULIA_SETUP:-/Local/ph_keselman/julia-1.10.4/bin/setup.sh}
 JULIA=${JULIA:-julia}
 if [ $# -ne 7 ]; then
@@ -35,9 +35,6 @@ if [ -f "$JULIA_SETUP" ]; then
 else
     echo "no julia setup script $JULIA_SETUP, using the julia on the PATH"
 fi
-# condor jobs have no HOME: the home directory from the passwd entry then
-user_home=${HOME:-$(getent passwd "$(id -un)" | cut -d: -f6)}
-export JULIA_DEPOT_PATH="${JULIA_USER_DEPOT:-$user_home/.julia}:$JULIA_DEPOT_PATH"
 command -v "$JULIA" > /dev/null || { echo "no julia: $JULIA"; exit 1; }
 
 mkdir -p "$out_dir"

@@ -5,14 +5,15 @@
 # iters: the maximum sweeps of every D, or one per D separated by "-", e.g. 6-4-2
 # svd_min: the Schmidt value cutoff, or None (the default of run_su2_dmrg.jl)
 # init: psi.jld2 of an earlier run, or None (random initial state)
+# cpus: the julia and BLAS threads (MKL), and cpus / 2 threads of the garbage collector (its mark phase), the fastest
+# setting of BenchmarkSU2Threads.sh (YC6x24, D = 2000, 16 cpus: one sweep 2338 s, against 3441 s with 1 GC thread and
+# 6776 s with OpenBLAS)
 # mem_MB: the memory request of the job; 90% of it is julia's heap size hint (the garbage collector works harder near it)
 # A job that is restarted (e.g. after a memory hold) continues from the checkpoint in out_dir, see run_su2_dmrg.jl.
 #
 # The julia packages are those of the environment SU2DMRG/cluster_env (installed by the cluster admin, see its
-# Project.toml). JULIA_SETUP, the cluster's julia setup script, is sourced first (the julia on the PATH, its depot);
-# JULIA (default: julia, from the PATH after the setup) and JULIA_DEPOT_PATH can be set on top of it.
-# JULIA_USER_DEPOT (default ~/.julia) is put first on the depot path after the setup: julia writes its compile caches
-# and logs to the first depot, and the shared depot of the setup (second, where the packages are) isn't writable.
+# Project.toml). JULIA_SETUP, the cluster's julia setup script, is sourced first: the julia on the PATH and its depots
+# (set by the setup only); JULIA (default: julia, from the PATH after the setup) can be set on top of it.
 # After julia, SU2DMRG/correlations_output.py writes the correlation outputs and figures of the tenpy runs from the
 # julia run's spin_corr_x.csv, with PYTHON, the python of the tenpy runs (its conda environment).
 # All three can be overridden from the environment of the job (e.g. for tests).
@@ -34,9 +35,6 @@ if [ -f "$JULIA_SETUP" ]; then
 else
     echo "no julia setup script $JULIA_SETUP, using the julia on the PATH"
 fi
-# condor jobs have no HOME: the home directory from the passwd entry then
-user_home=${HOME:-$(getent passwd "$(id -un)" | cut -d: -f6)}
-export JULIA_DEPOT_PATH="${JULIA_USER_DEPOT:-$user_home/.julia}:$JULIA_DEPOT_PATH"
 set -e
 # both checked before the (long) julia run, so that a wrong path fails right away
 command -v "$JULIA" > /dev/null || { echo "no julia: $JULIA"; exit 1; }
@@ -48,8 +46,9 @@ svd_min_opt=()
 [ "$svd_min" != "None" ] && svd_min_opt=(--svd_min "$svd_min")
 
 echo "host: $(hostname), cpus: $cpus, memory: $mem_MB MB, code: $code_dir, julia: $(command -v "$JULIA"), python: $PYTHON"
-echo "julia depots: $JULIA_DEPOT_PATH"
-"$JULIA" --project="$code_dir/SU2DMRG/cluster_env" -t "$cpus" --heap-size-hint="$((mem_MB * 9 / 10))M" "$code_dir/SU2DMRG/run_su2_dmrg.jl" \
+gc_threads=$(( cpus / 2 > 0 ? cpus / 2 : 1 ))
+"$JULIA" --project="$code_dir/SU2DMRG/cluster_env" -t "$cpus" --gcthreads="$gc_threads" \
+    --heap-size-hint="$((mem_MB * 9 / 10))M" "$code_dir/SU2DMRG/run_su2_dmrg.jl" \
     "$geometry" "$J2" "$out_dir" --D "$D_list" --iters "$iters" "${svd_min_opt[@]}" --sector "$sector" \
     --blas_threads "$cpus" "${init_opt[@]}"
 

@@ -117,21 +117,25 @@ GUTZ_METHOD_TEMFPY = "temfpy"
 GUTZ_METHOD_FACTORIZED = "factorized"
 
 
-def ResolveSectorChiMax(sector_chi_max, chi_max):
+def ResolveSectorChiMax(sector_chi_max, chi_max, bc_MPS="finite"):
     """ bond dimension of each spin sector Slater MPS of the factorized Gutzwiller projection (values may be strings of
-        an input file); None: ceil(sqrt(chi_max)), the sector bond dimension whose product chi_up * chi_down matches the
-        interleaved MPS of the TeMFpy route """
+        an input file). None: for a finite MPS ceil(sqrt(chi_max)), the sector bond dimension whose product
+        chi_up * chi_down matches the interleaved MPS of the TeMFpy route; for an iMPS ceil(chi_max / 2), since there
+        the sector bond dimension sets the accuracy and chi_max = 2 * sector_chi_max already saturates the fit (YC5,
+        factorized_gutzwiller notes) """
     if sector_chi_max is None or str(sector_chi_max) == "None":
+        if str(bc_MPS) == "infinite":
+            return int(np.ceil(int(chi_max) / 2))
         return int(np.ceil(np.sqrt(int(chi_max))))
     return int(sector_chi_max)
 
 
-def GutzMethodDirTag(gutz_method, sector_chi_max, chi_max):
+def GutzMethodDirTag(gutz_method, sector_chi_max, chi_max, bc_MPS="finite"):
     """ _fact_chi0_<sector chi> for the factorized Gutzwiller projection, nothing for the default TeMFpy route """
     if gutz_method is None or str(gutz_method) in ("None", GUTZ_METHOD_TEMFPY):
         return ""
     assert str(gutz_method) == GUTZ_METHOD_FACTORIZED, f"unknown gutz_method {gutz_method}"
-    return f"_fact_chi0_{ResolveSectorChiMax(sector_chi_max, chi_max)}"
+    return f"_fact_chi0_{ResolveSectorChiMax(sector_chi_max, chi_max, bc_MPS)}"
 
 
 def GsIndexDirTag(gs_manifold_index):
@@ -208,7 +212,7 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
         case_name += f"_tnnn_{float(nnn_hopping)}"
     if circ_hopping is not None and float(circ_hopping) != 1.0:
         case_name += f"_tcirc_{float(circ_hopping)}"
-    case_name += GutzMethodDirTag(gutz_method, sector_chi_max, chi_max)
+    case_name += GutzMethodDirTag(gutz_method, sector_chi_max, chi_max, bc_MPS)
 
     case_name += "/"
     return main_results_dir + case_name

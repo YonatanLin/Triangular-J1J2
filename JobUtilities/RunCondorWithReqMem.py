@@ -2,6 +2,7 @@ import subprocess
 import sys
 from pathlib import Path
 import argparse
+import math
 
 
 def build_parser():
@@ -11,6 +12,9 @@ def build_parser():
     parser.add_argument("--" + "chi", type=int, required=True)
     parser.add_argument("--" + "area", type=int, required=True)
     parser.add_argument("--" + "finite", type=str, required=True)
+    # gutzwiller only: the projection method and its sector bond dimension (Main.ResolveSectorChiMax)
+    parser.add_argument("--" + "gutz_method", type=str, default="temfpy")
+    parser.add_argument("--" + "sector_chi", type=str, default="None")
     return parser
 
 
@@ -97,8 +101,24 @@ def gutzwillerMem(params_dict):
     # complex) are 1.95e-8 - 2.70e-8; 3.2e-8 leaves ~18% above the largest (condor samples MemoryUsage only every
     # few minutes, so the true peak can be higher). 15e-9 got runs held on memory.
     chi, area = params_dict["chi"],  params_dict["area"]
+    if params_dict.get("gutz_method", "temfpy") == "factorized":
+        return factorizedGutzwillerMem(params_dict)
     chi_factor = 3.2e-8 * chi**2
     return ((chi_factor * area) + 1) * 1024
+
+
+def factorizedGutzwillerMem(params_dict):
+    # the factorized projection (Gutzwiller.FactorizedGutzwillerProjection / ...Infinite) is dominated by its three
+    # layer environments, chi * chi0^2 per site; 1.6e-8 GB per site * chi * chi0^2 is them dense and complex (16 bytes)
+    # on all sites. Measured: infinite YC5 (area 10), chi0 128, chi 256, Sz conserving: 0.18 GB peak (the dense
+    # bound is 0.67 GB). chi0 default as Main.ResolveSectorChiMax.
+    chi, area, finite = params_dict["chi"], params_dict["area"], params_dict["finite"] == "finite"
+    sector_chi = params_dict.get("sector_chi", "None")
+    if sector_chi in (None, "None"):
+        chi0 = math.ceil(math.sqrt(chi)) if finite else math.ceil(chi / 2)
+    else:
+        chi0 = int(sector_chi)
+    return round(((1.6e-8 * area * chi * chi0**2) + 1) * 1024)
 
 
 if __name__ == "__main__":

@@ -38,6 +38,13 @@ jastrow_default_total_trunc = 1.e-5
 
 Lx_short_factor_temfpy_iMPS = 50
 
+# initial guess of the factorized iMPS fit (FactorizedGutzwillerProjectionInfinite): the bulk unit cell of the factorized
+# projections of finite cylinders with at least this many columns (and one unit cell more), with the sector and
+# projected bond dimensions capped by these
+factorized_guess_min_Lx = 12
+factorized_guess_sector_chi_max = 32
+factorized_guess_chi_max = 128
+
 # default Jastrow bond dimension cap, relative to the maximal chi of the projected state before the Jastrow
 jastrow_chi_max_default_factor = 1.1
 
@@ -1364,11 +1371,34 @@ def GetTriangularFluxSlaterMPS(Lx, Ly, spinfull, site, geometry, slater_trunc_pa
     return psi_from_slater, C, lat
 
 
+def iMPSChainCMatrix(spec, site, Lx, Ly, spinfull, model_params, n_cells, gs_manifold_index, particle_hole,
+                     zero_energy_tol, norm_magz):
+    """ correlation matrix of the mean field ground state on the finite cylinder of n_cells iMPS unit cells (Lx columns
+        each), from which an iMPS unit cell is cut: monopole_Q (per unit cell) scaled to the cylinder, and C in the
+        periodic gauge (spec.periodic_gauge_phases), so the bulk repeats with the unit cell. Returns C, its lattice and
+        the absolute magnetization of the cylinder """
+    lat = spec.fermion_lattice(site, n_cells * Lx, Ly, spinfull, "finite")
+    params = dict(model_params, lattice=lat)
+    Q_unitcell = model_params.get("monopole_Q", 0)
+    if "monopole_Q" in model_params:
+        params["monopole_Q"] = Q_unitcell * n_cells
+    abs_magz = AbsMagzFromNormMagz(norm_magz, lat.N_sites // 2)
+    C, lat = CalculateExactCMatrixForMeanFieldModel(spec.mean_field_model(params), spec.model_type, gs_manifold_index,
+                                                    particle_hole, zero_energy_tol=zero_energy_tol, abs_magz=abs_magz)
+    if Q_unitcell != 0:
+        g = spec.periodic_gauge_phases(lat, Lx, Q_unitcell, particle_hole)
+        C = g[:, None] * C * np.conj(g)[None, :]
+    return C, lat, abs_magz
+
+
 def GetFluxSlaterMPS(spec, Lx, Ly, spinfull, site, slater_trunc_par, bc_MPS, gs_manifold_index, flux=0.0,
                      particle_hole=True, norm_magz=0., monopole_Q=0, iMPS_Lx_factor=Lx_short_factor_temfpy_iMPS,
                      results_dir=None, build_mps=True):
     """ Slater determinant (i)MPS of the mean field ansatz of the GutzwillerLatticeSpec spec
-        build_mps: False skips the MPS of a finite chain (returns None for it), for callers that only need C """
+        build_mps: False skips the (i)MPS (returns None for it), for callers that only need the correlation matrices:
+                   finite: C; infinite: in place of C a dict with the long chains' C_short, C_long, cut, sites_per_cell
+                   (as passed to temfpy C_to_iMPS) and C_guess_short, C_guess_long, cut_guess, n_guess of the shorter
+                   cylinders of the factorized projection's initial guess (FactorizedGutzwillerProjectionInfinite) """
     zero_energy_tol = 1e3 * slater_trunc_par["degeneracy_tol"]
     spec.check_dimensions(Lx, Ly)
 
@@ -1395,47 +1425,29 @@ def GetFluxSlaterMPS(spec, Lx, Ly, spinfull, site, slater_trunc_par, bc_MPS, gs_
             return None, C, lattice
         psi_from_slater = slater.C_to_MPS(C, trunc_par=slater_trunc_par)
     else:
-        assert build_mps, "the iMPS is always built"
         abs_magz_unitcell = AbsMagzFromNormMagz(norm_magz, lat_finite.N_sites // 2)
-        Q_unitcell = model_params.get("monopole_Q", 0)
 
-        Lx_short, Lx_long = iMPS_Lx_factor * Lx, (iMPS_Lx_factor + 1) * Lx
+        def chain_C(n_cells):
+            return iMPSChainCMatrix(spec, site, Lx, Ly, spinfull, model_params, n_cells, gs_manifold_index,
+                                    particle_hole, zero_energy_tol, norm_magz)
 
-        model_params_short = model_params.copy()
-        lat_short = spec.fermion_lattice(site, Lx_short, Ly, spinfull, finite_bc_MPS)
-        model_params_short["lattice"] = lat_short
-        if "monopole_Q" in model_params:
-            model_params_short["monopole_Q"] = Q_unitcell * (Lx_short // Lx)
-        abs_magz_short = AbsMagzFromNormMagz(norm_magz, lat_short.N_sites // 2)
-
-        C_short, lat_short = CalculateExactCMatrixForMeanFieldModel(spec.mean_field_model(model_params_short),
-                                                                    spec.model_type, gs_manifold_index, particle_hole,
-                                                                    zero_energy_tol=zero_energy_tol,
-                                                                    abs_magz=abs_magz_short)
-
-        model_params_long = model_params.copy()
-        lat_long = spec.fermion_lattice(site, Lx_long, Ly, spinfull, finite_bc_MPS)
-        model_params_long["lattice"] = lat_long
-        if "monopole_Q" in model_params:
-            model_params_long["monopole_Q"] = Q_unitcell * (Lx_long // Lx)
-        abs_magz_long = AbsMagzFromNormMagz(norm_magz, lat_long.N_sites // 2)
-
+        C_short, lat_short, abs_magz_short = chain_C(iMPS_Lx_factor)
+        C_long, lat_long, abs_magz_long = chain_C(iMPS_Lx_factor + 1)
         assert (abs_magz_short + abs_magz_unitcell == abs_magz_long), \
                 "magnetization should fit in unitcell for iMPS temfpy calculation"
+        middle_site_mps_ind_short = lat_short.lat2mps_idx([iMPS_Lx_factor * Lx // 2, 0, 0])
 
-        C_long, lat_long = CalculateExactCMatrixForMeanFieldModel(spec.mean_field_model(model_params_long),
-                                                                  spec.model_type, gs_manifold_index, particle_hole,
-                                                                  zero_energy_tol=zero_energy_tol,
-                                                                  abs_magz=abs_magz_long)
-        middle_site_mps_ind_short = lat_short.lat2mps_idx([Lx_short // 2, 0, 0])
-
-        if Q_unitcell != 0:
-            for lat_i, name in [(lat_short, "short"), (lat_long, "long")]:
-                g = spec.periodic_gauge_phases(lat_i, Lx, Q_unitcell, particle_hole)
-                if name == "short":
-                    C_short = g[:, None] * C_short * np.conj(g)[None, :]
-                else:
-                    C_long = g[:, None] * C_long * np.conj(g)[None, :]
+        if not build_mps:
+            lattice = spec.fermion_lattice(site, Lx, Ly, spinfull, bc_MPS, bc=spec.infinite_bc())
+            # the finite cylinders of the initial guess of the factorized iMPS fit: an even number of unit cells
+            # (cut in the middle, on a unit cell boundary as the long chains), at least factorized_guess_min_Lx columns
+            n_guess = 2 * int(np.ceil(factorized_guess_min_Lx / (2 * Lx)))
+            C_guess_short, lat_guess_short, _ = chain_C(n_guess)
+            C_guess_long, _, _ = chain_C(n_guess + 1)
+            C_data = {"C_short": C_short, "C_long": C_long, "cut": int(middle_site_mps_ind_short),
+                      "sites_per_cell": imps_unitcell, "C_guess_short": C_guess_short, "C_guess_long": C_guess_long,
+                      "cut_guess": int(lat_guess_short.lat2mps_idx([n_guess * Lx // 2, 0, 0])), "n_guess": n_guess}
+            return None, C_data, lattice
 
         offset = "auto"
         if(C_short.dtype == np.complex128):
@@ -1846,6 +1858,71 @@ def FactorizedGutzwillerProjection(C, chi_max, sector_chi_max, svd_min, results_
     return psi
 
 
+def FactorizedGutzwillerProjectionInfinite(C_data, Ly, chi_max, sector_chi_max, svd_min, virtual_parity, results_dir,
+                                           max_sweeps=20, tol=1e-8):
+    """
+        Gutzwiller projection of the U(1) mean field iMPS by the factorized route (factorized_gutzwiller.infinite):
+        one Slater iMPS per spin sector with bond dimension sector_chi_max (ResolveSectorChiMax), cut from the long
+        chains of C_data (GetFluxSlaterMPS with build_mps=False) as the TeMFpy route does, and a variational fit of a spin
+        iMPS of bond dimension chi_max to their projection, starting from the bulk unit cell of the factorized projections
+        of the shorter finite cylinders of C_data (bond dimensions capped by factorized_guess_sector_chi_max and
+        factorized_guess_chi_max). virtual_parity selects the sector of c = q_up + q_down - k (the projected bond
+        charge), whose parity is the fermion parity kept by iMPSAbrikosovPH on the virtual legs. Zero magnetization
+        only. Returns the canonical, Sz conserving iMPS and saves the diagnostics to results_dir/FACTORIZED_DIAGNOSTICS_FILE.
+    """
+    import json
+    import time
+    from factorized_gutzwiller import infinite as fg_inf
+
+    sector_chi_max = ResolveSectorChiMax(sector_chi_max, chi_max, "infinite")
+    cell = C_data["sites_per_cell"] // 2   # spin sites per unit cell
+    diag = {"sector_chi_max": sector_chi_max, "chi_max": chi_max, "virtual_parity": virtual_parity, "timings": {}}
+
+    t0 = time.perf_counter()
+    sectors = []
+    for C_sector_short, C_sector_long, name in zip(SectorCorrelationMatricesFromParticleHole(C_data["C_short"]),
+                                                   SectorCorrelationMatricesFromParticleHole(C_data["C_long"]),
+                                                   ("up", "dn")):
+        psi_sector, error = fg_inf.sector_imps(C_sector_short, C_sector_long, sector_chi_max, cell,
+                                               C_data["cut"] // 2, svd_min=svd_min)
+        diag[f"chi0_{name}"] = max(psi_sector.chi)
+        diag[f"C_to_iMPS_error_{name}"] = str(error)
+        sectors.append(psi_sector)
+    sector_data = fg_inf.SectorCellData(*sectors)
+    if sector_data.Nu != sector_data.Nd:
+        raise NotImplementedError(f"factorized iMPS projection needs N_up = N_down per unit cell, got "
+                                  f"{sector_data.Nu}, {sector_data.Nd}")
+    diag["N_per_cell"] = sector_data.Nu
+    diag["timings"]["sector_imps"] = time.perf_counter() - t0
+
+    t0 = time.perf_counter()
+    guess_sector_chi = min(sector_chi_max, factorized_guess_sector_chi_max)
+    guess_chi = min(chi_max, factorized_guess_chi_max)
+    guess, guess_error, _ = fg_inf.initial_imps_from_finite(C_data["C_guess_short"], C_data["C_guess_long"], cell,
+                                                            C_data["cut_guess"] // 2, guess_sector_chi, guess_chi, Ly)
+    diag.update({"guess_columns": [C_data["n_guess"] * cell // Ly, (C_data["n_guess"] + 1) * cell // Ly],
+                 "guess_sector_chi_max": guess_sector_chi, "guess_chi_max": guess_chi,
+                 "guess_MPS_to_iMPS_error": str(guess_error)})
+    diag["timings"]["initial_guess"] = time.perf_counter() - t0
+
+    t0 = time.perf_counter()
+    psi, engine = fg_inf.fit_infinite(guess, sector_data, chi_max, max_sweeps=max_sweeps, tol_theta_diff=tol,
+                                      c_parity=virtual_parity)
+    diag["timings"]["fit"] = time.perf_counter() - t0
+    diag.update({"chi_P": max(psi.chi), "sweeps": engine.sweeps,
+                 "last_sweep_theta_diff": max(engine._theta_diff) if engine._theta_diff else None,
+                 "converged": bool(engine._theta_diff) and max(engine._theta_diff) < tol})
+    print(f"factorized Gutzwiller iMPS projection: N per cell {sector_data.Nu}, sector chi {diag['chi0_up']}/"
+          f"{diag['chi0_dn']} (max {sector_chi_max}), guess from {diag['guess_columns']} columns "
+          f"(MPS_to_iMPS {guess_error}), projected chi {diag['chi_P']} (max {chi_max}), {engine.sweeps} sweeps, last "
+          f"theta diff {diag['last_sweep_theta_diff']}, timings {diag['timings']}")
+    if not diag["converged"]:
+        print(f"WARNING: factorized iMPS fit not converged to {tol} in {max_sweeps} sweeps")
+    with open(results_dir + FACTORIZED_DIAGNOSTICS_FILE, "w") as f:
+        json.dump(diag, f, indent=2, default=lambda x: x.tolist() if hasattr(x, "tolist") else float(x))
+    return psi
+
+
 def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=6, chi_max=3000, flux=0.0,
                                         norm_magz=0.0, monopole_Q=0, iMPS_Lx_factor=Lx_short_factor_temfpy_iMPS,
                                         svd_min=None, jastrow_nn_zz=0.0, jastrow_chi_max=None, jastrow_nn_xy=0.0,
@@ -1856,8 +1933,10 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
         its spin correlations.
         gutz_method: GUTZ_METHOD_TEMFPY: the Slater MPS of the interleaved (up spinon, down hole) chain with bond
                      dimension chi_max, then temfpy's abrikosov_ph. GUTZ_METHOD_FACTORIZED: FactorizedGutzwillerProjection
-                     (finite MPS, U(1) ansatz without pairing), whose projected MPS has bond dimension chi_max.
-        sector_chi_max: bond dimension of each spin sector Slater MPS of the factorized projection (ResolveSectorChiMax).
+                     (finite MPS) or FactorizedGutzwillerProjectionInfinite (iMPS, zero magnetization), for U(1)
+                     ansatze without pairing, whose projected (i)MPS has bond dimension chi_max.
+        sector_chi_max: bond dimension of each spin sector Slater (i)MPS of the factorized projection
+                        (ResolveSectorChiMax, the default depends on bc_MPS).
         virtual_parity: fermion number parity of the virtual legs kept in the projected iMPS (see iMPSAbrikosovPH),
                         None means Main.VIRTUAL_PARITY_DEFAULT (0 for finite MPS, which only have the even sector).
         jastrow_nn_zz: v of the Jastrow factor exp(-v sum_<ij> Sz_i Sz_j) applied after the projection (0 = none).
@@ -1872,7 +1951,8 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
     jastrow_trotter_res = ResolveJastrowTrotterRes(jastrow_trotter_res)
     assert gutz_method in (GUTZ_METHOD_TEMFPY, GUTZ_METHOD_FACTORIZED), f"unknown gutz_method {gutz_method}"
     factorized = (gutz_method == GUTZ_METHOD_FACTORIZED)
-    assert not factorized or bc_MPS == "finite", "the factorized projection is implemented for finite MPS only"
+    if factorized and bc_MPS == "infinite" and norm_magz != 0:
+        raise NotImplementedError("the factorized iMPS projection is implemented at zero magnetization only")
 
     print(f"norm_magz: {norm_magz}")
     site = FermionSite(conserve='N')
@@ -1910,7 +1990,11 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
     # np.savetxt(results_dir + "C_slater.csv", C)
 
     if factorized:
-        psi_pi_flux = FactorizedGutzwillerProjection(C, chi_max, sector_chi_max, svd_min, results_dir)
+        if finite:
+            psi_pi_flux = FactorizedGutzwillerProjection(C, chi_max, sector_chi_max, svd_min, results_dir)
+        else:
+            psi_pi_flux = FactorizedGutzwillerProjectionInfinite(C, Ly, chi_max, sector_chi_max, svd_min,
+                                                                 virtual_parity, results_dir)
     else:
         if debug and finite:
             mean_field_params = spec.mean_field_params(flux, monopole_Q, particle_hole)
@@ -1945,6 +2029,8 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
     Lx, Ly = fermion_lat.Ls
     bc = fermion_lat.boundary_conditions
     spin_lat = spec.spin_lattice(spin_site, Lx, Ly, bc_MPS, bc)
+    if factorized and not finite:
+        psi_pi_flux.unit_cell_width = spin_lat.mps_unit_cell_width   # the fit uses the MPS length
 
     if jastrow_nn_zz != 0.0 or jastrow_nn_xy != 0.0:
         assert particle_hole, "Jastrow factor needs the spin MPS of the particle-hole projection"

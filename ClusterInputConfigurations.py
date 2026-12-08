@@ -95,10 +95,11 @@ gutzwiller_input_params = [
     ("circ_hopping", float, 1.0),  # Dirac pi flux ansatz: hopping around the YC cylinder (e2 bonds) relative to the
                                    # other NN bonds
     ("gutz_method", str, "temfpy"),  # temfpy: abrikosov_ph of the interleaved Slater MPS (bond dimension chi_max);
-                                     # factorized: per spin sector Slater MPS, zip-up + variational fit to chi_max
-                                     # (Gutzwiller.FactorizedGutzwillerProjection, finite MPS only)
-    ("sector_chi_max", optional_int, None)  # factorized: bond dimension of each sector Slater MPS, None: ceil(sqrt(
-                                            # chi_max)) (Main.ResolveSectorChiMax)
+                                     # factorized: per spin sector Slater (i)MPS, variational fit to chi_max
+                                     # (Gutzwiller.FactorizedGutzwillerProjection / ...Infinite; no pairing, and
+                                     # norm_magz = 0 for an iMPS)
+    ("sector_chi_max", optional_int, None)  # factorized: bond dimension of each sector Slater (i)MPS, None: ceil(sqrt(
+                                            # chi_max)) finite, ceil(chi_max / 2) infinite (Main.ResolveSectorChiMax)
 ]
 
 # the Kagome Gutzwiller run has the triangular parameters without the triangular geometry, ansatz choice, site

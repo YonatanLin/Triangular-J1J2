@@ -64,6 +64,27 @@ sector gets a TeMFpy MPS with bond dimension `sector_chi_max` (default `ceil(sqr
 projected MPS has bond dimension `chi_max`. Finite MPS, no pairing. The case dir gets `_fact_chi0_<chi0>`
 and `factorized_diagnostics.json`.
 
+## Infinite cylinders (prototype, `infinite.py`)
+
+Not wired into the pipeline. Sector iMPS from `slater.C_to_iMPS` (bond dimension chi0), the up sector and
+P_G as an infinite MPO applied to the down sector, and a TeNPy `VariationalApplyMPO` fit (bra != ket) of a
+chi_P iMPS, Sz-conserving by default (`conserve="Sz"`; needs N_up = N_dn per cell).
+
+```python
+sd = SectorCellData(psi_up, psi_dn)              # sector iMPS of one unit cell
+guess, err, _ = initial_imps_from_finite(C_short_finite, C_long_finite, cell, cut, 32, 128, Ly)
+phi, engine = fit_infinite(guess, sd, chi_P, c_parity=0, tol_theta_diff=1e-8)
+```
+
+* Sign: left counting, D_j = (-1)^{q_up} on the cell-relative up bond labels; if N_up per cell is odd
+  (odd-width YC with a 2-column cell), (-1)^{q_dn} is inserted on the down bond at every cell boundary.
+* `c_parity` selects the sector c = q_up + q_dn (mod 2) at the cell boundary through the starting
+  environments; with TeMFpy's default offsets it matched `virtual_parity` of `iMPSAbrikosovPH` (YC5, YC6).
+* Initial state: factorized finite projections of two cylinders differing by one cell, cut with
+  `temfpy.iMPS.MPS_to_iMPS`.
+* YC5 (flux 1.0): chi0/chi_P = 128/256 takes 1-1.5 min and 0.2 GB per parity and is closer to convergence
+  than the old method at chi = 2000. Accuracy is set by chi0; chi_P = 2 chi0 was enough there.
+
 ## Tests and benchmark
 
 ```

@@ -15,6 +15,7 @@
 #   --block_threads       loop over the SU(2) blocks of each tensor with the julia threads (TensorKit blockscheduler)
 #   --fresh               start over even if out_dir has a checkpoint
 #   --no_corr             skip the spin correlations at the end
+#   --no_u1               skip the U(1) export at the end
 #   --verbosity 3         MPSKit's output: 3 logs every sweep (its error, energy and time; the last sweep of a stage,
 #                         "cancel" or "conv", with the time of the whole stage), 2 the converged stages, 1 warnings
 #
@@ -24,7 +25,9 @@
 # rerun with the same out_dir continues from the last finished stage, skipping the leading D values already done.
 # At the end also spin_corr_x.csv: <S_i.S_j> of all pairs of the first N_sites_correlations sites of the geometry (the
 # whole lattice for finite, a window of the iMPS for infinite), in the format of the tenpy runs (np.loadtxt), from
-# which correlations_output.py makes their other correlation outputs and figures.
+# which correlations_output.py makes their other correlation outputs and figures. Then the state as a U(1) (S^z
+# conserving) MPS in out_dir/u1 (export_u1.jl: u1_mps.json, u1_mps.bin), which ../SU2StateToTenpy.py loads as a tenpy
+# MPS.
 
 # SU2DMRG (src/SU2DMRG.jl): the package where the environment has it (--project=. here, precompiled), else its source
 # (cluster_env on the cluster: nothing is compiled into the cluster's depot, which isn't writable; julia compiles it in
@@ -44,6 +47,7 @@ if !isnothing(Base.find_package("MKL")) && get(ENV, "SU2DMRG_BLAS", "") != "open
 end
 using Printf
 using Logging: ConsoleLogger, global_logger
+isdefined(Main, :export_u1) || include(joinpath(@__DIR__, "export_u1.jl"))
 
 function parse_args(args)
     @assert length(args) >= 3 "usage: run_su2_dmrg.jl <geometry.json> <J2> <out_dir> [options]"
@@ -51,11 +55,11 @@ function parse_args(args)
                             "D" => [500, 1000, 2000], "svd_min" => 1e-7, "iters" => 10, "tol" => 1e-8,
                             "sector" => 0, "vumps" => false, "init" => nothing,
                             "blas_threads" => Threads.nthreads(), "block_threads" => false, "fresh" => false,
-                            "no_corr" => false, "verbosity" => 3)
+                            "no_corr" => false, "no_u1" => false, "verbosity" => 3)
     i = 4
     while i <= length(args)
         key = lstrip(args[i], '-')
-        if key in ("vumps", "block_threads", "fresh", "no_corr")
+        if key in ("vumps", "block_threads", "fresh", "no_corr", "no_u1")
             opts[key] = true
             i += 1
             continue
@@ -187,6 +191,13 @@ function main(args)
         save_matrix(C, joinpath(out_dir, "spin_corr_x.csv"))
         @printf("spin correlations of %d sites: %.0f s
 ", N_corr, t)
+    end
+
+    if !opts["no_u1"]
+        u1_dir = joinpath(out_dir, "u1")
+        t = @elapsed index = export_u1(ψ, u1_dir)
+        @printf("U(1) export to %s: bond dimensions up to %d, gauge error %.1e, %.0f s\n", u1_dir,
+                maximum(index["bond_dimensions"]), index["gauge_error"], t)
     end
 end
 

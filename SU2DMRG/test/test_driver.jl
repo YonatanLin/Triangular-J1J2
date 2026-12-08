@@ -38,6 +38,10 @@ end
         C = read_matrix(joinpath(out, "spin_corr_x.csv"))
         @test size(C) == (12, 12) && all(diag(C) .== 3 / 4)
         @test [C[i + 1, j + 1] for (i, j) in r1.bonds_nn] ≈ r1.SS_nn atol = 1e-10
+        # the U(1) export of the final state (its checks: ../../test_su2_state_to_tenpy.py)
+        u1 = JSON3.read(read(joinpath(out, "u1", "u1_mps.json"), String))
+        @test u1.bc == "finite" && u1.N_sites == 12 && isfile(joinpath(out, "u1", "u1_mps.bin"))
+        @test u1.bond_dimensions[1] == u1.bond_dimensions[end] == 1 && maximum(u1.bond_dimensions) <= 32
 
         @test [s.iters for s in r1.stages] == [2, 2]
 
@@ -79,6 +83,9 @@ end
         @test r.E_per_site ≈ r.stages[end].E atol = 1e-8
         ψ = JLD2.load(joinpath(out, "psi.jld2"), "psi")
         @test ψ isa InfiniteMPS && mps_sector(ψ) == 1
+        u1 = JSON3.read(read(joinpath(out, "u1", "u1_mps.json"), String))
+        @test u1.bc == "infinite" && u1.N_sites == 24
+        @test all(isodd, u1.bonds[1].block_charges)  # sector 1: half integer spins on bond 0
 
         # a new run from that state keeps its sector (not the --sector default 0)
         out_init = joinpath(dir, "from_init")
@@ -102,10 +109,10 @@ end
         # a finite YC cylinder with the edge sites removed
         out = joinpath(dir, "yc_rm_edges")
         main([geometry_path("triangular_YC_finite_Lx3_Ly4_rm_edges.json"), "0.125", out, "--D", "32", "--iters", "2",
-              "--no_corr"])
+              "--no_corr", "--no_u1"])
         r = read_results(out)
         @test r.status == "done" && r.lattice == "YC"
-        @test !isfile(joinpath(out, "spin_corr_x.csv"))
+        @test !isfile(joinpath(out, "spin_corr_x.csv")) && !isdir(joinpath(out, "u1"))
         @test r.E_per_site * 10 ≈ -4.612917526539 atol = 1e-6  # exact diagonalization, see test_ed.jl
     end
 end

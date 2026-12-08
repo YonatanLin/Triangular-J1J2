@@ -10,6 +10,10 @@ exported from the tenpy model by `export_geometry.py`, and the julia code only s
   observables, and a precompile workload (small runs, compiled once into the package cache) |
 | `run_su2_dmrg.jl` | command line driver (options in its header), checkpoints after every stage and resumes |
 | `spin_correlations.jl` | `spin_corr_x.csv` of saved states (e.g. checkpoints of runs still going; `Analysis.PlotSU2SpinCorrelations`) |
+| `export_u1.jl`, `../SU2StateToTenpy.py` | a finite or infinite state as a tenpy MPS with S^z conservation (e.g.
+  overlaps with the Gutzwiller states): the U(1) blocks of its Clebsch-Gordan expansion, ~1.5 GB / 80 s for YC6x24 at
+  D = 2000 (∝ D²); written by `run_su2_dmrg.jl` at the end of each run (`<out_dir>/u1`), or by hand for any `psi.jld2`;
+  tested by `../test_su2_state_to_tenpy.py` (pytest, with `test/export_u1_cases.jl`) |
 | `export_geometry.py` | geometry JSON of the tenpy model (`Kagome`, `YC`, `XC`) |
 | `correlations_output.py` | the spin correlation outputs and figures of the tenpy runs, from the run's `spin_corr_x.csv` |
 | `geometries/` | the geometries of the tests (exported by `export_geometry.py`) |
@@ -78,7 +82,9 @@ of `Lx_correlations` columns for infinite), and `correlations_output.py` (run by
 python of the tenpy runs) writes the same correlation files and figures as the tenpy runs (`Main.J1J2CorrelationsOutput`:
 `spin_corr_k.csv`, `ks.csv`, `special_points_structure_factor.csv`, the xx / zz components, which are ⟨S_i.S_j⟩ / 3
 by SU(2) symmetry, `momentum_space_correlations.png`, `lattice.png`, `lattice.pkl`, ...). For a run done without it:
-`python <code>/SU2DMRG/correlations_output.py <case_dir>`. A job that is restarted (for example
+`python <code>/SU2DMRG/correlations_output.py <case_dir>`. Last, the julia run writes the final state as a U(1)
+(S^z conserving) MPS to `u1/` (`export_u1.jl`; `--no_u1` skips it): `SU2StateToTenpy.LoadSU2StateAsMPS(<case_dir>/u1)`
+makes the tenpy MPS. Its size grows as D² (~1.5 GB for YC6x24 at D = 2000, ~40 GB at D = 10000). A job that is restarted (for example
 released after a memory hold, with more memory: `condor_qedit <id> RequestMemory <MB>; condor_release <id>`)
 continues after the last finished stage. To go on to larger D, add a run with `init` the `psi.jld2` of the finished
 one and `D_list` the new bond dimensions only.

@@ -1,0 +1,18 @@
+# Diagnostic of the failed factorized Gutzwiller iMPS runs on YC6 (debug/factorized_imps_cut_check.py). Submit with
+# condor_submit debug/factorized_imps_cut_check.sub; the output goes to root_dir/factorized_imps_cut_check.out
+code_dir = /srv01/technion/yonlin/scripts/Triangular-J1J2
+root_dir = /storage/ph_keselman/yonlin/TriangularJ1J2
+executable = /Local/ph_keselman/anaconda3/envs/tenpy/bin/python
+arguments = $(code_dir)/debug/factorized_imps_cut_check.py
+
+log = $(root_dir)/factorized_imps_cut_check.log
+output = $(root_dir)/factorized_imps_cut_check.out
+error = $(root_dir)/factorized_imps_cut_check.err
+
+request_cpus = 1
+request_memory = 4096
+
+Initialdir = $(root_dir)
+universe = vanilla
+
+queue

@@ -3,7 +3,9 @@ Cluster diagnostic for the factorized Gutzwiller iMPS runs on YC6 (Lx 2, flux 1)
 factorized_gutzwiller.infinite.initial_imps_from_finite -> temfpy MPS_to_iMPS -> MPS.extract_segment with
 "Number of sites must be an integer multiple of 6", while the same call works locally (tenpy 1.1.1, temfpy 0.3.3,
 cut 36). Prints the environment (versions, optimize flag, the python line of RunGutzwiller.sh), the cuts the pipeline
-computes, the lattice order around them, and then runs the failing step at small bond dimensions.
+computes, the lattice order around them, and then runs the failing step and the whole pipeline (virtual parity 1) at
+small bond dimensions. Cause: tenpy 1.1.0's extract_segment (divmod(last - first, ...), fixed in 1.1.1); the guess is
+now cut out as a chain (initial_imps_from_finite).
 Submit with condor_submit debug/factorized_imps_cut_check.sub (from the code directory); output goes to
 /storage/ph_keselman/yonlin/TriangularJ1J2/factorized_imps_cut_check.out / .err
 """
@@ -62,3 +64,17 @@ try:
 except Exception:
     traceback.print_exc(file=sys.stdout)
     print("FAILED")
+
+# the whole pipeline at small bond dimensions (chi0 16, chi 32), outputs in a temporary directory
+import tempfile
+out_dir = tempfile.mkdtemp(prefix="factorized_imps_check_")
+os.chdir(out_dir)
+G.local = False
+try:
+    G.SpinonMeanFieldGutzwillerProjection(spec, Ly, "infinite", 0, Lx=Lx, chi_max=32, flux=flux, virtual_parity=1,
+                                          gutz_method="factorized", sector_chi_max=16)
+    print(f"pipeline OK, outputs in {out_dir}: {sorted(os.listdir(out_dir))}")
+    print(open(G.FACTORIZED_DIAGNOSTICS_FILE).read())
+except Exception:
+    traceback.print_exc(file=sys.stdout)
+    print("pipeline FAILED")

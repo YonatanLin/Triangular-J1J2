@@ -309,6 +309,11 @@ def initial_imps_from_finite(C_short_finite, C_long_finite, sites_per_cell, cut_
                                          chi_P=chi_P, method="fit", max_sweeps=4, tol=1e-8, track_memory=False)
         mps.append(m)
         diags.append(d)
+    # cut out as a chain (unit_cell_width = sites_per_cell): MPS_to_iMPS then extracts segments with one site per
+    # horizontal spacing, which tenpy 1.1.0's extract_segment accepts (its divmod(last - first, ...) rejects every
+    # segment of a whole number of Ly site columns; fixed in 1.1.1). The tensors do not depend on it; the cylinder
+    # width is set afterwards.
     imps, err = temfpy_iMPS.MPS_to_iMPS(mps[0], mps[1], int(sites_per_cell), int(cut_long),
-                                            unit_cell_width=sites_per_cell // Ly)
+                                        unit_cell_width=int(sites_per_cell))
+    imps.unit_cell_width = int(sites_per_cell) // int(Ly)
     return imps, err, diags

@@ -122,6 +122,11 @@ def test_memory_request():
     # quadratic in D at large D
     assert (infinite[3] - infinite[0]) / (infinite[2] - infinite[0]) == pytest.approx(4, rel=0.05)
     assert all(isinstance(m, int) for m in infinite)
+    # infinite: at least 1.3 times the peak memory measured on the Kagome Lx 2 Ly 4 cylinder (24 sites), not much more
+    # at large D (D = 2000, 4000: maxrss of a transient, see CreateSU2DMRGInput)
+    for D, maxrss_MB in [(500, 4370.15), (1000, 6799.53), (10000, 87326.66)]:
+        assert SU2DMRGMemoryMB(D, 24, "infinite") >= 1.3 * maxrss_MB, D
+    assert SU2DMRGMemoryMB(10000, 24, "infinite") <= 1.3 * 1.05 * 87326.66
     # finite: at least 1.3 times the peak memory measured on the YC Lx 24 Ly 6 cylinder (144 sites), J2 = 0.125 and 1,
     # and not much more than that of J2 = 0.125 (the larger)
     measured = {0.125: [(500, 4726.76), (1000, 6767.29), (2000, 13837.63)],

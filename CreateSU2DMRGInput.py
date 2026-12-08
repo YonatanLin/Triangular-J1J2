@@ -48,6 +48,11 @@ CONDOR_CASES_FILENAME = "su2_dmrg_condor_cases.txt"
 # a + b D + c D^2 fitted (least squares) to J2 = 1, its D dependent part times 1.4 to cover J2 = 0.125
 FINITE_FIT_N_SITES = 144
 FINITE_FIT_MB = (3787.74, 1.4 * 0.766071, 1.4 * 1.422151e-3)  # a (julia and the packages), b, c
+# peak memory of IDMRG2 on the 24 site unit cell of the Kagome Lx 2 Ly 4 cylinder (D = 500, 1000, 2000, 4000, 10000):
+#   4370, 6800, 27073, 31758, 87327 MB (maxrss: the maximum so far of the process; 27 GB at D = 2000 is a transient or
+#   garbage not yet collected, under a heap size hint of ~140 GB, as 4000 needs barely more)
+# a + c D^2 N_sites through D = 1000 and 10000
+INFINITE_FIT_MB = (6000, 3.4e-5)  # a (julia, SU2DMRG compiled in the run), c (per site of the unit cell)
 
 
 def SU2DMRGMemoryMB(D_max, N_sites, bc_MPS):
@@ -56,15 +61,16 @@ def SU2DMRGMemoryMB(D_max, N_sites, bc_MPS):
         temporaries, proportional to N_sites.
         finite: the parabola FINITE_FIT_MB in D_max, measured on 144 sites up to D = 6000 (extrapolated beyond), the
         larger memory of J2 = 0.125 (J2 = 1 takes ~1.4 times less above the ~3.8 GB of julia).
-        infinite: 3.5 GB + 5e-5 D_max^2 MB per site of the unit cell, a rough extrapolation from the peak memory of
-        IDMRG2 at D = 400, 800 on the 24 site unit cell of the Kagome Lx 2 Ly 4 cylinder, likely too large at large D.
+        infinite: INFINITE_FIT_MB, 6 GB + 3.4e-5 D_max^2 MB per site of the unit cell, fitted to the peak memory of
+        IDMRG2 on the 24 site unit cell of the Kagome Lx 2 Ly 4 cylinder up to D = 10000 (~90 GB there).
         The peak memory is an upper bound (garbage not yet collected); check the maxrss_MB of the stages in
         results.json of the first large D runs. RunSU2DMRG.sh passes the request to julia as its heap size hint, so
         that the garbage collector works to stay below it. """
     if bc_MPS == "finite":
         a, b, c = FINITE_FIT_MB
         return int(1.3 * (a + (b * D_max + c * D_max ** 2) * N_sites / FINITE_FIT_N_SITES))
-    return int(1.3 * (3500 + 5e-5 * D_max ** 2 * N_sites))
+    a, c = INFINITE_FIT_MB
+    return int(1.3 * (a + c * D_max ** 2 * N_sites))
 
 
 def LatticeDirName(lattice, Lx, Ly, bc, bc_MPS, remove_sites=None):

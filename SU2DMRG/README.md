@@ -96,5 +96,6 @@ With SU2DMRG precompiled (its workload; locally), a julia process starts in ~30-
 gets large; from its source (the cluster runs) ~7-10 minutes of compilation, mostly on one core, and ~3.5 GB.
 The memory request of `CreateSU2DMRGInput.SU2DMRGMemoryMB` (1.3 times the expected peak) is,
 for finite runs, a parabola in D fitted to the peak memory of the YC Lx 24 Ly 6 cylinder up to D = 6000 (scaled by the
-number of sites), and for infinite runs a rough extrapolation from small D: check `maxrss_MB` of the stages in
-`results.json` of the first large D runs.
+number of sites), and for infinite runs 6 GB + 3.4e-5 D² MB per site of the unit cell, fitted to the Kagome Lx 2 Ly 4
+iMPS (24 sites) up to D = 10000 (87 GB there): check `maxrss_MB` of the stages in `results.json` of the first large D
+runs.

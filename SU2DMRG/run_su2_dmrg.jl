@@ -83,8 +83,13 @@ function schmidt_spectrum(ψ)
     return Dict(string(Int(2 * c.j)) => collect(real.(v)) for (c, v) in pairs(spec))
 end
 
-"writes data to path through a temporary file, so a job killed while writing leaves the previous checkpoint"
+"""
+writes data to path through a temporary file, so a job killed while writing leaves the previous checkpoint. A path
+that is a symlink (psi.jld2 moved away by JobUtilities/move_su2_heavy_files.py) is written where it points, and stays
+a symlink.
+"""
 function write_atomic(write_to, path)
+    islink(path) && (path = realpath(path))  # an error if the link is broken, rather than a new file in its place
     tmp = path * ".tmp"
     write_to(tmp)
     mv(tmp, path; force=true)
@@ -114,6 +119,8 @@ the checkpoint in out_dir, if its stages are the leading stages of D_list: (ψ, 
 """
 function load_checkpoint(out_dir, D_list)
     psi_path, results_path = joinpath(out_dir, "psi.jld2"), joinpath(out_dir, "results.json")
+    # not a fresh start over a checkpoint whose heavy files went missing
+    islink(psi_path) && !isfile(psi_path) && error("$psi_path: a broken symlink (to $(readlink(psi_path)))")
     (isfile(psi_path) && isfile(results_path)) || return nothing, Any[]
     stages = Any[Dict{String,Any}(string(k) => v for (k, v) in pairs(stage))
               for stage in JSON3.read(read(results_path, String)).stages]

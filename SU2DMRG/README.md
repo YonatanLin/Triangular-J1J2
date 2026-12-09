@@ -21,6 +21,7 @@ exported from the tenpy model by `export_geometry.py`, and the julia code only s
 | `../test_su2_dmrg_input.py` | tests of the geometry export, condor case files and job wrapper (pytest) |
 | `cluster_env/Project.toml` | the julia environment of the cluster runs (installed by the cluster admin) |
 | `../CreateSU2DMRGInput.py`, `../JobUtilities/SendJobsSU2DMRG.sub`, `../JobUtilities/RunSU2DMRG.sh` | condor runs |
+| `../JobUtilities/move_su2_heavy_files.py` | moves `psi.jld2` and `u1/` of the runs to `heavyFiles_<run_dir>` next to each run directory, with symlinks in their place (as `move_pkl_files.py` for tenpy), tested by `../test_move_su2_heavy_files.py` |
 | `../JobUtilities/BenchmarkSU2Threads.sh`, `.sub` | one sweep from a saved state per setting (julia / BLAS / GC / block threads, MKL / OpenBLAS) |
 
 Bond dimensions `D` are U(1) equivalent (each multiplet counts 2j+1), comparable to tenpy's `chi_max`.
@@ -84,7 +85,12 @@ python of the tenpy runs) writes the same correlation files and figures as the t
 by SU(2) symmetry, `momentum_space_correlations.png`, `lattice.png`, `lattice.pkl`, ...). For a run done without it:
 `python <code>/SU2DMRG/correlations_output.py <case_dir>`. Last, the julia run writes the final state as a U(1)
 (S^z conserving) MPS to `u1/` (`export_u1.jl`; `--no_u1` skips it): `SU2StateToTenpy.LoadSU2StateAsMPS(<case_dir>/u1)`
-makes the tenpy MPS. Its size grows as D² (~1.5 GB for YC6x24 at D = 2000, ~40 GB at D = 10000). A job that is restarted (for example
+makes the tenpy MPS. Its size grows as D² (~1.5 GB for YC6x24 at D = 2000, ~40 GB at D = 10000).
+To copy the light results only: `python <code>/JobUtilities/move_su2_heavy_files.py [<dir>]` moves the heavy files
+(`psi.jld2`, `u1/`) of every run directory under `<dir>` to `heavyFiles_<run_dir>` beside it and leaves relative
+symlinks in their place; then copy without the `heavyFiles_*` directories. It deletes and overwrites nothing, and
+can be run again (also on runs still going or held: julia reads and writes the heavy files through the symlinks, so
+a restarted job continues from the moved checkpoint; a broken symlink stops it rather than starting over). A job that is restarted (for example
 released after a memory hold, with more memory: `condor_qedit <id> RequestMemory <MB>; condor_release <id>`)
 continues after the last finished stage. To go on to larger D, add a run with `init` the `psi.jld2` of the finished
 one and `D_list` the new bond dimensions only.

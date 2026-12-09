@@ -292,6 +292,121 @@ function bond_dimensions(ψ)
 end
 
 # ---------------------------------------------------------------------------------------------------------------- #
+# convergence data of every sweep: energy and truncation
+
+const MAK = TensorKit.MatrixAlgebraKit
+
+"""
+A truncation strategy (see truncation) that keeps, in errors, the truncation error of every SVD done with it: the norm
+of its discarded Schmidt values, the multiplets weighted by their dimension 2j+1 (as U(1) states). The SVDs of the
+DMRG2 / IDMRG2 sweeps are of the normalized two-site ground state of the local update, so the square of the error is
+the discarded weight of the update. MPSKit's SVD (svd_trunc!) computes the error, but MPSKit drops it.
+"""
+struct RecordedTruncation{T<:MAK.TruncationStrategy} <: MAK.TruncationStrategy
+    strategy::T
+    errors::Vector{Float64}
+end
+RecordedTruncation(strategy) = RecordedTruncation(strategy, Float64[])
+
+function record_truncation!(s::RecordedTruncation, values, ind)
+    push!(s.errors, MAK.truncation_error(values, ind))
+    return ind
+end
+MAK.findtruncated(values::TensorKit.SectorVector, s::RecordedTruncation) =
+    record_truncation!(s, values, MAK.findtruncated(values, s.strategy))
+MAK.findtruncated_svd(values::TensorKit.SectorVector, s::RecordedTruncation) =
+    record_truncation!(s, values, MAK.findtruncated_svd(values, s.strategy))
+
+"""
+the discarded weights of the two-site updates recorded in s since the last call (one sweep), (max, mean), and
+forgets them; nothing for both if there are none
+"""
+function take_discarded_weights!(s::RecordedTruncation)
+    w = s.errors .^ 2
+    empty!(s.errors)
+    return isempty(w) ? (nothing, nothing) : (maximum(w), sum(w) / length(w))
+end
+
+"|E - E_prev| / |E|, nothing if either is missing"
+relative_change(E, E_prev) = isnothing(E) || isnothing(E_prev) ? nothing : abs(E - E_prev) / abs(E)
+
+fmt(x) = isnothing(x) ? "-" : @sprintf("%.3e", x)
+
+"""
+MPSKit's find_groundstate for IDMRG2 (MPSKit 0.13.13, src/algorithms/groundstate/idmrg.jl, with its internals), that
+also logs every sweep (iteration) of it, in place of MPSKit's log; alg.trscheme must be a RecordedTruncation.
+Returns ψ, envs, δ and a list of one NamedTuple per sweep:
+  sweep
+  E: the energy per site: MPSKit's energy per unit cell (the growth of the two-site eigenvalue over the sweep, the
+     obj of its log) / N_sites. Nothing for the first sweep, where MPSKit compares the eigenvalue with the energy of
+     the initial state, a meaningless number (e.g. -5.95 instead of -7.70 per unit cell for YC7).
+  dE_rel: |E - E of the previous sweep| / |E|
+  err: MPSKit's error, the change of the bond 0 center matrix over the second half of the sweep (δ of the last one)
+  trunc_max, trunc_mean: the largest and mean discarded weight of the 2 N_sites two-site updates of the sweep
+  time (s)
+"""
+function idmrg2_logged(ψ, H, alg::IDMRG2, N_sites::Int)
+    recorder = alg.trscheme::RecordedTruncation
+    envs = environments(ψ, H)
+    ψ = copy(ψ)
+    ϵ = MPSKit.calc_galerkin(ψ, H, ψ, envs)
+    E = zero(MPSKit.TensorOperations.promote_contract(scalartype(ψ), scalartype(H))) +
+        expectation_value(ψ, H, envs)
+    timeroutput = MPSKit.TimerOutput("IDMRG2")
+    MPSKit.disable_timer!(timeroutput)
+    it = MPSKit.IterativeSolver(alg, MPSKit.IDMRGState(ψ, H, envs, 0, ϵ, E, timeroutput))
+    sweeps = NamedTuple[]
+    E_prev = nothing
+    empty!(recorder.errors)
+    t = time()
+    for (_, _, ϵ, ΔE) in it
+        n = it.state.iter
+        E_n = n == 1 ? nothing : real(ΔE) / N_sites
+        trunc_max, trunc_mean = take_discarded_weights!(recorder)
+        t_n = time() - t
+        push!(sweeps, (sweep=n, E=E_n, dE_rel=relative_change(E_n, E_prev), err=ϵ, trunc_max=trunc_max,
+                       trunc_mean=trunc_mean, time=t_n))
+        if alg.verbosity >= 3
+            @printf("IDMRG2 sweep %d: E/N = %s, ΔE/|E| = %s, err = %.3e, discarded weight max %s mean %s, %.1f min\n",
+                    n, isnothing(E_n) ? "-" : @sprintf("%.12f", E_n), fmt(sweeps[end].dE_rel), ϵ, fmt(trunc_max),
+                    fmt(trunc_mean), t_n / 60)
+            flush(stdout)
+        end
+        E_prev = E_n
+        t = time()
+        (ϵ <= alg.tol || n >= alg.maxiter) && break
+    end
+    alg_gauge = MPSKit.updatetol(alg.alg_gauge, it.state.iter, it.state.ϵ)
+    ψ′ = InfiniteMPS(it.state.mps.AR; alg_gauge.tol, alg_gauge.maxiter)
+    envs = MPSKit.recalculate!(it.state.envs, ψ′, it.state.operator, ψ′)
+    return ψ′, envs, it.state.ϵ, sweeps
+end
+
+"""
+the finalize callback of DMRG2 (called after every sweep) that logs the sweep, as idmrg2_logged, into sweeps: E (the
+energy per site, the obj of MPSKit's log / N_sites), dE_rel, trunc_max, trunc_mean (of the 2 N_sites - 3 two-site
+updates), time; MPSKit's error isn't passed to it (it's in MPSKit's log)
+"""
+function dmrg2_sweep_logger(recorder::RecordedTruncation, N_sites::Int, sweeps, verbosity)
+    t = Ref(time())
+    return function (iter, ψ, H, envs)
+        E = real(expectation_value(ψ, H, envs)) / N_sites
+        E_prev = isempty(sweeps) ? nothing : sweeps[end].E
+        trunc_max, trunc_mean = take_discarded_weights!(recorder)
+        t_n = time() - t[]
+        push!(sweeps, (sweep=iter, E=E, dE_rel=relative_change(E, E_prev), trunc_max=trunc_max,
+                       trunc_mean=trunc_mean, time=t_n))
+        if verbosity >= 3
+            @printf("DMRG2 sweep %d: E/N = %.12f, ΔE/|E| = %s, discarded weight max %s mean %s, %.1f min\n",
+                    iter, E, fmt(sweeps[end].dE_rel), fmt(trunc_max), fmt(trunc_mean), t_n / 60)
+            flush(stdout)
+        end
+        t[] = time()
+        return ψ, envs
+    end
+end
+
+# ---------------------------------------------------------------------------------------------------------------- #
 # DMRG drivers
 
 """
@@ -305,18 +420,20 @@ function run_finite_dmrg(geom::Geometry, J2::Real; D_list=[50, 100, 200], svd_mi
     H = j1j2_hamiltonian(geom, J2)
     ψ = isnothing(ψ0) ? initial_mps(geom) : ψ0
     for (D, sweeps) in zip(D_list, per_stage(sweeps_per_D, D_list))
-        alg = DMRG2(; trscheme=truncation(D, svd_min), maxiter=sweeps, tol=tol,
-                    verbosity=verbosity)
+        recorder = RecordedTruncation(truncation(D, svd_min))
+        sweep_log = NamedTuple[]
+        alg = DMRG2(; trscheme=recorder, maxiter=sweeps, tol=tol, verbosity=verbosity,
+                    finalize=dmrg2_sweep_logger(recorder, geom.N_sites, sweep_log, verbosity))
         stats = @timed ψ, envs, δ = find_groundstate(ψ, H, alg)
         t, t_gc = stats.time, stats.gctime  # t_gc: the garbage collection's part of t
         E = real(expectation_value(ψ, H, envs)) / geom.N_sites
         Dmult, Du1 = bond_dimensions(ψ)
         mem = maxrss_MB()
-        @printf("D = %d: E/N = %.12f, max bond: %d multiplets (%d U(1) states), δ = %.2e, %.0f s (GC %.0f s), max RSS %.0f MB\n",
-                D, E, maximum(Dmult), maximum(Du1), δ, t, t_gc, mem)
+        @printf("D = %d: E/N = %.12f, max bond: %d multiplets (%d U(1) states), δ = %.2e, discarded weight %s, %.0f s (GC %.0f s), max RSS %.0f MB\n",
+                D, E, maximum(Dmult), maximum(Du1), δ, fmt(sweep_log[end].trunc_max), t, t_gc, mem)
         flush(stdout)
-        push!(log, (D=D, iters=sweeps, E=E, Dmult=maximum(Dmult), DU1=maximum(Du1), delta=δ, time=t, gc_time=t_gc,
-                    maxrss_MB=mem))
+        push!(log, (D=D, iters=sweeps, E=E, Dmult=maximum(Dmult), DU1=maximum(Du1), delta=δ,
+                    trunc_max=sweep_log[end].trunc_max, time=t, gc_time=t_gc, maxrss_MB=mem, sweeps=sweep_log))
         isnothing(on_stage) || on_stage(ψ, log)
     end
     return ψ, log
@@ -333,10 +450,11 @@ function run_infinite_dmrg(geom::Geometry, J2::Real; D_list=[50, 100, 200], svd_
     H = j1j2_hamiltonian(geom, J2)
     ψ = isnothing(ψ0) ? initial_mps(geom; sector=sector) : ψ0
     for (D, iters) in zip(D_list, per_stage(iters_per_D, D_list))
-        alg = IDMRG2(; trscheme=truncation(D, svd_min), maxiter=iters, tol=tol,
+        alg = IDMRG2(; trscheme=RecordedTruncation(truncation(D, svd_min)), maxiter=iters, tol=tol,
                      verbosity=verbosity)
+        local sweep_log
         stats = @timed begin
-            ψ, envs, δ = find_groundstate(ψ, H, alg)
+            ψ, envs, δ, sweep_log = idmrg2_logged(ψ, H, alg, geom.N_sites)
             if vumps
                 ψ, envs, δ = find_groundstate(ψ, H, VUMPS(; maxiter=50, tol=tol, verbosity=verbosity))
             end
@@ -346,11 +464,11 @@ function run_infinite_dmrg(geom::Geometry, J2::Real; D_list=[50, 100, 200], svd_
         Dmult, Du1 = bond_dimensions(ψ)
         ξ = correlation_lengths(ψ)
         mem = maxrss_MB()
-        @printf("D = %d: E/N = %.12f, max bond: %d multiplets (%d U(1) states), ξ(S=0) = %.3f, ξ(S=1) = %.3f sites, δ = %.2e, %.0f s (GC %.0f s), max RSS %.0f MB\n",
-                D, E, maximum(Dmult), maximum(Du1), ξ.S0, ξ.S1, δ, t, t_gc, mem)
+        @printf("D = %d: E/N = %.12f, max bond: %d multiplets (%d U(1) states), ξ(S=0) = %.3f, ξ(S=1) = %.3f sites, δ = %.2e, discarded weight %s, %.0f s (GC %.0f s), max RSS %.0f MB\n",
+                D, E, maximum(Dmult), maximum(Du1), ξ.S0, ξ.S1, δ, fmt(sweep_log[end].trunc_max), t, t_gc, mem)
         flush(stdout)
         push!(log, (D=D, iters=iters, E=E, Dmult=maximum(Dmult), DU1=maximum(Du1), xi_S0=ξ.S0, xi_S1=ξ.S1, delta=δ,
-                    time=t, gc_time=t_gc, maxrss_MB=mem))
+                    trunc_max=sweep_log[end].trunc_max, time=t, gc_time=t_gc, maxrss_MB=mem, sweeps=sweep_log))
         isnothing(on_stage) || on_stage(ψ, log)
     end
     return ψ, log

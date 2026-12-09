@@ -50,7 +50,11 @@ def SU2CorrelationsOutput(out_dir, geometry_path=None, J2=None):
     lattice, Lx, Ly, bc_MPS, bc, remove_sites = (geometry[key] for key in ("lattice", "Lx", "Ly", "bc_MPS", "bc",
                                                                          "remove_sites"))
     spec = LatticeSpec(lattice, remove_sites)
-    lat = BuildLattice(lattice, Lx, Ly, bc_MPS, bc, remove_sites)
+    # S(k) as Voronoi cells of the k points, never interpolated (the triangular spec of the tenpy runs interpolates)
+    spec.structure_factor_plot_mode = "voronoi"
+    # with the neighbouring periods of S(k), cropped to the square they cover (one period leaves the corners empty)
+    spec.structure_factor_n_repeat = max(spec.structure_factor_n_repeat, 1)
+    lat =BuildLattice(lattice, Lx, Ly, bc_MPS, bc, remove_sites)
     lat_for_corr = BuildCorrelationsLattice(lattice, Lx, Ly, bc_MPS, bc, remove_sites)
 
     spin_corr_x = np.loadtxt(os.path.join(out_dir, "spin_corr_x.csv"), ndmin=2)

@@ -5,7 +5,7 @@
 using Test
 
 @testset "SU2DMRG" begin
-    for file in ("test_ed.jl", "test_mpo.jl", "test_sectors.jl", "test_driver.jl")
+    for file in ("test_ed.jl", "test_mpo.jl", "test_sectors.jl", "test_sweep_log.jl", "test_driver.jl")
         include(joinpath(@__DIR__, file))
     end
 end

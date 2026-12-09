@@ -29,9 +29,13 @@ geometry=$1; J2=$2; sector=$3; D_list=${4//-/,}; iters=${5//-/,}; svd_min=$6; in
 code_dir=$(dirname "$(dirname "$(realpath "$0")")")
 
 # the julia setup, before set -e (a setup script isn't written for it), without this script's arguments (read above)
+# The setup sets PYTHON (to the base anaconda, without temfpy: the job of 2026-12-08 failed on it), so its value is
+# kept and restored after the setup.
 if [ -f "$JULIA_SETUP" ]; then
+    tenpy_python=$PYTHON
     set --
     source "$JULIA_SETUP"
+    PYTHON=$tenpy_python
 else
     echo "no julia setup script $JULIA_SETUP, using the julia on the PATH"
 fi

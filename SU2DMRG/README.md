@@ -98,6 +98,17 @@ one and `D_list` the new bond dimensions only.
 `run.out` has a line per sweep (MPSKit's `DMRG2 n: ... err = ... time = ...`; the last sweep of a stage,
 `DMRG2 cancel` or `DMRG2 conv` if it converged, with the time of the whole stage) and one per stage (`D = ...`, with
 the stage's time and the garbage collection's part of it, `gc_time` in `results.json`).
+
+Convergence data of every sweep (`sweeps` of each stage in `results.json`, and a `DMRG2 sweep n` / `IDMRG2 sweep n`
+line in `run.out`): `E` (energy per site), `dE_rel` (|E − E of the previous sweep| / |E|), `trunc_max` / `trunc_mean`
+(the largest / mean discarded weight of the sweep's two-site updates: the squared norm of the discarded Schmidt
+values, multiplets weighted by 2j+1, recorded by the truncation strategy `RecordedTruncation`, since MPSKit drops the
+truncation error of its SVD), `err` (infinite: MPSKit's error, the change of the bond-0 center matrix in the sweep),
+`time`. A stage's `trunc_max` is that of its last sweep: E against it extrapolates to zero truncation.
+Infinite: `E` is MPSKit's iDMRG energy per unit cell (the `obj` of its log) / N_sites. The first sweep of every stage
+has none: there MPSKit compares the two-site eigenvalue with the energy of the initial state, a meaningless number
+(the `obj` of sweep 1 in older logs, e.g. −5.95 instead of −7.70 per unit cell for YC7). So a stage of one sweep
+says nothing about its convergence; give a stage at least 3.
 With SU2DMRG precompiled (its workload; locally), a julia process starts in ~30-50 s and takes ~1 GB before the MPS
 gets large; from its source (the cluster runs) ~7-10 minutes of compilation, mostly on one core, and ~3.5 GB.
 The memory request of `CreateSU2DMRGInput.SU2DMRGMemoryMB` (1.3 times the expected peak) is,

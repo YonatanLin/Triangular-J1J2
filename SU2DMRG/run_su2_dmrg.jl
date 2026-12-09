@@ -16,8 +16,8 @@
 #   --fresh               start over even if out_dir has a checkpoint
 #   --no_corr             skip the spin correlations at the end
 #   --no_u1               skip the U(1) export at the end
-#   --verbosity 3         MPSKit's output: 3 logs every sweep (its error, energy and time; the last sweep of a stage,
-#                         "cancel" or "conv", with the time of the whole stage), 2 the converged stages, 1 warnings
+#   --verbosity 3         3 logs every sweep (energy, its relative change, discarded weight, MPSKit's error and time:
+#                         SU2DMRG's line, and MPSKit's for finite), 2 the converged stages, 1 warnings
 #
 # writes to out_dir: psi.jld2 (the MPS), results.json (energies per stage, bond dimensions, nn / nnn bond energies
 # <S_i.S_j>, entanglement spectrum per SU(2) sector at bond 0 (left of site 1), sector, correlation lengths).

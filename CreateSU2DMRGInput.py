@@ -48,29 +48,90 @@ CONDOR_CASES_FILENAME = "su2_dmrg_condor_cases.txt"
 # a + b D + c D^2 fitted (least squares) to J2 = 1, its D dependent part times 1.4 to cover J2 = 0.125
 FINITE_FIT_N_SITES = 144
 FINITE_FIT_MB = (3787.74, 1.4 * 0.766071, 1.4 * 1.422151e-3)  # a (julia and the packages), b, c
-# peak memory of IDMRG2 on the 24 site unit cell of the Kagome Lx 2 Ly 4 cylinder (D = 500, 1000, 2000, 4000, 10000):
-#   4370, 6800, 27073, 31758, 87327 MB (maxrss: the maximum so far of the process; 27 GB at D = 2000 is a transient or
-#   garbage not yet collected, under a heap size hint of ~140 GB, as 4000 needs barely more)
-# a + c D^2 N_sites through D = 1000 and 10000
-INFINITE_FIT_MB = (6000, 3.4e-5)  # a (julia, SU2DMRG compiled in the run), c (per site of the unit cell)
+# peak memory of IDMRG2 at the final (maximal) D: maxrss_MB of the last stage (the maximum so far of the process; 2 + 5
+# sweeps of the final D), in GB, and per D^2 after the ~6 GB of julia (1e-3 MB, in brackets). YC Lx 2 Ly 7 / 8 of
+# 2026-12-08 / 09: each J2 twice (the first run and the "logged" one); the final stages ran continued from the
+# checkpoint at 70 - 100 GB, their heap size hint (90% of it) well above the peak:
+#   YC Lx 2 Ly 7 (14 sites), D = 6000:  J2 = 0: 41.5, 41.1 (0.99, 0.98);  J2 = 1: 43.0, 49.0 (1.03, 1.19)
+#   YC Lx 2 Ly 8 (16 sites), D = 8000:  J2 = 0: 62.5, 57.5 (0.88, 0.80);  J2 = 1: 67.8, 74.4 (0.97, 1.07)
+#   Kagome Lx 2 Ly 4 (24 sites), D = 10000: 87.3 (0.81; heap size hint ~140 GB)
+# The peak is mostly of the two-site update (Krylov vectors and temporaries) and of the garbage not yet collected,
+# which doesn't depend on the size: the same ~1e-3 MB per D^2 on 14, 16 and 24 sites, and the 144 sites of the finite
+# YC Lx 24 Ly 6 (59 GB at D = 6000, J2 = 1) take only 1.3 times the memory of the 14 sites of YC Lx 2 Ly 7. What
+# grows with the size are the environments: 2 per bond of the unit cell (left and right), each of w channels (the MPO
+# bond dimension of that bond, 2 + the spin 1 channels), a block sparse reduced tensor of ~0.3 (0.28 D)^2 entries of
+# 8 B each: ~4e-7 MB per D^2 per unit of the sum of w over the bonds (MPOBondDimensionSum: 138 / 224 for YC Lx 2 Ly 7
+# at J2 = 0 / 1, 174 / 288 for Ly 8, 362 for the Kagome Lx 2 Ly 4, 360 for YC Ly 9 at J2 = 1). The finite YC Lx 24 Ly 6
+# against YC Lx 2 Ly 7 gives ~6e-7 (one environment per bond, 143 bonds of w ~ 13). So c_mpo = 5e-7: 10% of the
+# peak of YC Lx 2 Ly 7 (224), 20% of the Kagome Lx 2 Ly 4 (362), 35% of the Kagome Lx 2 Ly 6 (763). The infinite runs
+# can't fit it, as their sums (138 to 362) shift the peak less than the scatter between runs (10 - 20%, from the
+# garbage); c is fitted to put the formula above every peak above: the highest, YC Lx 2 Ly 7 at J2 = 1 (49.0 GB), needs
+# 1.08e-3 with c_mpo, so c = 1.1e-3: the formula (before the margin of 1.3) is 1 - 54% above the measured peaks (the
+# most above the Kagome, whose last stage ran fewer sweeps, and the YC Lx 2 Ly 8 at J2 = 0).
+# The earlier stages are below the final D's (D = 2000 - 2500: 21 - 26 GB, a transient of the first large D;
+# D = 4000: 25 - 28 GB), so a run at one fixed D is requested for its peak. The memory grows with the sweeps of the
+# final D (the first two: 33 - 41 GB for YC Lx 2 Ly 7, 48 - 59 GB for Ly 8; 2 + 5 sweeps: 41 - 49, 57 - 74 GB): a run
+# of many more sweeps may need more than the formula.
+# a (julia, SU2DMRG compiled in the run), c (the two-site update), c_mpo (the environments, per sum of the MPO bond
+# dimension); c, c_mpo per U(1) state squared
+INFINITE_FIT_MB = (6000, 1.1e-3, 5e-7)
+# The cluster holds a job using less than 20% of its memory request (after its first hour; the YC Lx 2 Ly 9 run
+# requesting 121600 MB was held at 21716 MB). A run from D = 500 uses 22-26 GB at one hour (Kagome / YC Ly 7-9,
+# D = 2000-3000 by then), so a request above ~5 times that gets held: start such a run from the psi.jld2 of a run of
+# its lower D (init), whose first hour is at a larger D.
+HOLD_MIN_FRACTION = 0.2
+FIRST_HOUR_USAGE_MB = 21716
 
 
-def SU2DMRGMemoryMB(D_max, N_sites, bc_MPS):
+def MPOBondDimensionSum(geometry, J2):
+    """ the sum over the N_sites bonds of the unit cell of the (infinite) MPO bond dimension of
+        SU2DMRG.j1j2_hamiltonian: 2 (nothing yet, complete) plus one spin 1 channel for every site (of any cell) that
+        still has partners beyond the bond. geometry: the dictionary of geometry.json (0-based bonds); the nnn bonds
+        count for J2 != 0 only. It sizes the environments (2 per bond) of an infinite run. """
+    N = geometry["N_sites"]
+    last_partner = {}  # site i of the unit cell -> its last partner (absolute index)
+    for bonds, J in ((geometry["bonds_nn"], 1.0), (geometry["bonds_nnn"], J2)):
+        if J != 0:
+            for i, j, _ in bonds:
+                last_partner[i] = max(last_partner.get(i, 0), j)
+    total = 0
+    for b in range(N):  # the bond right of site b: open channels of the sources s = i + k N with s <= b < last + k N
+        total += 2 + sum(1 for i, last in last_partner.items() for k in range(-(last // N) - 1, 1)
+                         if i + k * N <= b < last + k * N)
+    return total
+
+
+def SU2DMRGMemoryMB(D_max, N_sites, bc_MPS, mpo_dim_sum=None):
     """ memory request of a run reaching bond dimension D_max (U(1) equivalent), N_sites in the (unit cell of the)
         MPS, with a margin of 1.3: julia and the compiled packages, plus the MPS, its environments and the DMRG
-        temporaries, proportional to N_sites.
+        temporaries. The peak of the run, i.e. at its maximal D (a run at one fixed D has no smaller stages).
         finite: the parabola FINITE_FIT_MB in D_max, measured on 144 sites up to D = 6000 (extrapolated beyond), the
-        larger memory of J2 = 0.125 (J2 = 1 takes ~1.4 times less above the ~3.8 GB of julia).
-        infinite: INFINITE_FIT_MB, 6 GB + 3.4e-5 D_max^2 MB per site of the unit cell, fitted to the peak memory of
-        IDMRG2 on the 24 site unit cell of the Kagome Lx 2 Ly 4 cylinder up to D = 10000 (~90 GB there).
+        larger memory of J2 = 0.125 (J2 = 1 takes ~1.4 times less above the ~3.8 GB of julia), proportional to N_sites.
+        infinite: INFINITE_FIT_MB, 6 GB + (1.1e-3 + 5e-7 mpo_dim_sum) D_max^2 MB: the two-site update, independent of
+        the size, and the environments, proportional to the number of tensors times their MPO channels,
+        mpo_dim_sum = MPOBondDimensionSum(geometry, J2) (None: the largest of the measured per site, that of the J2 != 0
+        triangular YC Lx 2 cylinder, N_sites * (N_sites + 2), too large for the Kagome). Fitted to the peak memory of
+        IDMRG2 on YC Lx 2 Ly 7 (D = 6000, up to 49 GB) and Ly 8 (D = 8000, up to 74 GB) and the Kagome Lx 2 Ly 4
+        (D = 10000, 87 GB). See also HoldWarning.
         The peak memory is an upper bound (garbage not yet collected); check the maxrss_MB of the stages in
         results.json of the first large D runs. RunSU2DMRG.sh passes the request to julia as its heap size hint, so
         that the garbage collector works to stay below it. """
     if bc_MPS == "finite":
         a, b, c = FINITE_FIT_MB
         return int(1.3 * (a + (b * D_max + c * D_max ** 2) * N_sites / FINITE_FIT_N_SITES))
-    a, c = INFINITE_FIT_MB
-    return int(1.3 * (a + c * D_max ** 2 * N_sites))
+    a, c, c_mpo = INFINITE_FIT_MB
+    if mpo_dim_sum is None:
+        mpo_dim_sum = N_sites * (N_sites + 2)
+    return int(1.3 * (a + (c + c_mpo * mpo_dim_sum) * D_max ** 2))
+
+
+def HoldWarning(mem_MB, init):
+    """ a warning if the cluster would likely hold a run of memory request mem_MB starting from a small D (init None)
+        for using less than HOLD_MIN_FRACTION of it in its first hour (see FIRST_HOUR_USAGE_MB), else None """
+    max_MB = FIRST_HOUR_USAGE_MB / HOLD_MIN_FRACTION
+    if init != "None" or mem_MB <= max_MB:
+        return None
+    return f"memory request {mem_MB} MB above {max_MB:.0f} MB, 1 / {HOLD_MIN_FRACTION} of the ~{FIRST_HOUR_USAGE_MB} "            f"MB of the first hour from a small D: likely held for wasting memory; start it from the psi.jld2 of a "            f"run of its lower D (init)"
 
 
 def LatticeDirName(lattice, Lx, Ly, bc, bc_MPS, remove_sites=None):
@@ -104,7 +165,7 @@ def CreateSU2DMRGInput(main_results_dir, input_file):
     assert header in (INPUT_HEADER, INPUT_HEADER + [DESCRIPTION_COLUMN]), \
         f"Bad input header: got {header}, expected {INPUT_HEADER} (optionally followed by {DESCRIPTION_COLUMN})"
 
-    geometries = {}  # lattice parameters -> (exported geometry.json, its number of sites)
+    geometries = {}  # lattice parameters -> (exported geometry.json, its dictionary)
     case_folders = set()
     with open(CONDOR_CASES_FILENAME, "w") as cases:
         for tokens in lines[1:]:
@@ -146,10 +207,10 @@ def CreateSU2DMRGInput(main_results_dir, input_file):
             key = (lattice, Lx, Ly, bc, bc_MPS, remove_sites)
             if key not in geometries:
                 Path(case_folder).mkdir(parents=True, exist_ok=True)
-                N_sites = ExportGeometry(lattice, Lx, Ly, bc_MPS, geometry_path, bc=bc,
-                                         remove_sites=remove_sites)["N_sites"]
-                geometries[key] = (geometry_path, N_sites)
-            N_sites = geometries[key][1]
+                geometry = ExportGeometry(lattice, Lx, Ly, bc_MPS, geometry_path, bc=bc, remove_sites=remove_sites)
+                geometries[key] = (geometry_path, geometry)
+            geometry = geometries[key][1]
+            N_sites = geometry["N_sites"]
             # spin-1/2 sites: an SU(2) iMPS needs an even unit cell, a finite singlet an even number of sites
             assert N_sites % 2 == 0, f"{N_sites} sites in the {'unit cell' if bc_MPS == 'infinite' else 'MPS'} of " \
                                      f"{tokens}: needs an even number (an infinite MPS: double Lx)"
@@ -157,10 +218,14 @@ def CreateSU2DMRGInput(main_results_dir, input_file):
             if geometries[key][0] != geometry_path:
                 shutil.copyfile(geometries[key][0], geometry_path)
 
-            mem_MB = SU2DMRGMemoryMB(max(D_list), N_sites, bc_MPS)
+            mpo_dim_sum = MPOBondDimensionSum(geometry, J2) if bc_MPS == "infinite" else None
+            mem_MB = SU2DMRGMemoryMB(max(D_list), N_sites, bc_MPS, mpo_dim_sum)
             cases.write(" ".join([str(J2), str(sector), "-".join(str(D) for D in D_list), iters, str(svd_min),
                                   init, str(mem_MB), case_folder]) + "\n")
             print(f"{case_folder}: {N_sites} sites, D = {D_list}, memory request {mem_MB} MB")
+            warning = HoldWarning(mem_MB, init)
+            if warning is not None:
+                print(f"WARNING: {warning}")
 
 
 if __name__ == "__main__":

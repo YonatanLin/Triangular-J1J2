@@ -111,8 +111,18 @@ has none: there MPSKit compares the two-site eigenvalue with the energy of the i
 says nothing about its convergence; give a stage at least 3.
 With SU2DMRG precompiled (its workload; locally), a julia process starts in ~30-50 s and takes ~1 GB before the MPS
 gets large; from its source (the cluster runs) ~7-10 minutes of compilation, mostly on one core, and ~3.5 GB.
-The memory request of `CreateSU2DMRGInput.SU2DMRGMemoryMB` (1.3 times the expected peak) is,
+The memory request of `CreateSU2DMRGInput.SU2DMRGMemoryMB` (1.3 times the expected peak, at the largest D of the run) is,
 for finite runs, a parabola in D fitted to the peak memory of the YC Lx 24 Ly 6 cylinder up to D = 6000 (scaled by the
-number of sites), and for infinite runs 6 GB + 3.4e-5 D² MB per site of the unit cell, fitted to the Kagome Lx 2 Ly 4
-iMPS (24 sites) up to D = 10000 (87 GB there): check `maxrss_MB` of the stages in `results.json` of the first large D
-runs.
+number of sites), and for infinite runs 6 GB + (1.1e-3 + 5e-7 S) D² MB, with S the sum over the bonds of the unit cell
+of the MPO bond dimension (`MPOBondDimensionSum`, from the geometry and J2: 138 / 224 for YC Lx 2 Ly 7 at J2 = 0 / 1,
+174 / 288 for Ly 8, 362 for the Kagome Lx 2 Ly 4). The peak is mostly of the two-site update, independent of the size;
+the environments (2 per bond, S channels) are 10% of it on YC Ly 7 and grow with the size of the unit cell. Fitted to
+the final stages (`maxrss_MB`) of YC Lx 2 Ly 7 (D = 6000, 41 - 49 GB), Ly 8 (D = 8000, 58 - 74 GB) and the Kagome Lx 2
+Ly 4 (D = 10000, 87 GB), see the comments in `CreateSU2DMRGInput.py`; the memory grows with the sweeps of the final D
+(2 + 5 sweeps there). Check `maxrss_MB` of the stages in `results.json` of the first large D runs.
+Julia fills its heap up to the heap size hint (90% of the request) before collecting, so `maxrss_MB` near the hint
+says little about what the run needs.
+The cluster also holds a job using less than 20% of its request after its first hour, and a run from D = 500 uses
+only 22–26 GB then: `CreateSU2DMRGInput.py` warns of a request above ~110 GB (e.g. D = 10000). Start such a run
+from the `psi.jld2` of a run of its lower D (`init`). After `condor_qedit` of a request, the heap size hint (from the
+`mem_MB` argument) stays that of the old request.

@@ -21,7 +21,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from CreateSU2DMRGInput import CONDOR_CASES_FILENAME, INPUT_HEADER, CreateSU2DMRGInput, SU2CaseDirName, SU2DMRGMemoryMB
+from CreateSU2DMRGInput import CONDOR_CASES_FILENAME, INPUT_HEADER, CreateSU2DMRGInput, HoldWarning, \
+    MPOBondDimensionSum, SU2CaseDirName, SU2DMRGMemoryMB
 from SU2DMRG.export_geometry import BuildCorrelationsLattice, BuildLattice, ExportGeometry
 
 CODE_DIR = Path(__file__).resolve().parent
@@ -122,11 +123,29 @@ def test_memory_request():
     # quadratic in D at large D
     assert (infinite[3] - infinite[0]) / (infinite[2] - infinite[0]) == pytest.approx(4, rel=0.05)
     assert all(isinstance(m, int) for m in infinite)
-    # infinite: at least 1.3 times the peak memory measured on the Kagome Lx 2 Ly 4 cylinder (24 sites), not much more
-    # at large D (D = 2000, 4000: maxrss of a transient, see CreateSU2DMRGInput)
-    for D, maxrss_MB in [(500, 4370.15), (1000, 6799.53), (10000, 87326.66)]:
-        assert SU2DMRGMemoryMB(D, 24, "infinite") >= 1.3 * maxrss_MB, D
-    assert SU2DMRGMemoryMB(10000, 24, "infinite") <= 1.3 * 1.05 * 87326.66
+    # infinite: at least 1.3 times the peak memory measured at the final D: Kagome Lx 2 Ly 4 (24 sites, sum of the MPO
+    # bond dimensions 362, J2 != 0), YC Lx 2 Ly 7 (14 sites, 138 / 224 at J2 = 0 / 1), YC Lx 2 Ly 8 (16 sites, 174 /
+    # 288): the final stages of the runs of 2026-12-08 / 09 and the "logged" ones (D = 2000, 4000: maxrss of a
+    # transient, see CreateSU2DMRGInput); within 20% of the highest of YC Ly 7 and 8 (J2 = 1: 49.0, 74.4 GB)
+    measured = [(500, 24, 362, 4370.15), (1000, 24, 362, 6799.53), (10000, 24, 362, 87326.66),
+                (6000, 14, 138, 41531.40), (6000, 14, 138, 41117.23), (6000, 14, 224, 43045.21),
+                (6000, 14, 224, 49016.80), (8000, 16, 174, 62468.80), (8000, 16, 174, 57538.44),
+                (8000, 16, 288, 67771.98), (8000, 16, 288, 74402.13)]
+    for D, N_sites, mpo_dim_sum, maxrss_MB in measured:
+        assert SU2DMRGMemoryMB(D, N_sites, "infinite", mpo_dim_sum) >= 1.3 * maxrss_MB, (D, N_sites, mpo_dim_sum)
+    for D, N_sites, mpo_dim_sum, maxrss_MB in [(6000, 14, 224, 49016.80), (8000, 16, 288, 74402.13)]:
+        assert SU2DMRGMemoryMB(D, N_sites, "infinite", mpo_dim_sum) <= 1.3 * 1.2 * maxrss_MB, (D, N_sites)
+    # it depends on the size: the number of tensors (environments) times their MPO channels, at the same D
+    assert SU2DMRGMemoryMB(8000, 16, "infinite", 174) < SU2DMRGMemoryMB(8000, 16, "infinite", 288) \
+        < SU2DMRGMemoryMB(8000, 36, "infinite", 760)
+    # ... but mostly through the two-site update, which doesn't: 10% for 224 (YC Ly 7, J2 = 1), 35% for 763
+    assert SU2DMRGMemoryMB(6000, 14, "infinite", 224) / SU2DMRGMemoryMB(6000, 14, "infinite", 0) == \
+        pytest.approx(1.1, abs=0.02)
+    assert SU2DMRGMemoryMB(10000, 36, "infinite", 763) / SU2DMRGMemoryMB(10000, 36, "infinite", 0) == \
+        pytest.approx(1.35, abs=0.03)
+    # without the MPO: that of the J2 != 0 triangular YC Lx 2 cylinder, N_sites * (N_sites + 2), too large for the Kagome
+    assert SU2DMRGMemoryMB(8000, 16, "infinite") == SU2DMRGMemoryMB(8000, 16, "infinite", 16 * 18)
+    assert SU2DMRGMemoryMB(10000, 24, "infinite") > SU2DMRGMemoryMB(10000, 24, "infinite", 362)
     # finite: at least 1.3 times the peak memory measured on the YC Lx 24 Ly 6 cylinder (144 sites), J2 = 0.125 and 1,
     # and not much more than that of J2 = 0.125 (the larger)
     measured = {0.125: [(500, 4726.76), (1000, 6767.29), (2000, 13837.63)],
@@ -140,6 +159,37 @@ def test_memory_request():
     assert finite == sorted(finite) and all(isinstance(m, int) for m in finite)
     # the D dependent part proportional to the number of sites
     assert SU2DMRGMemoryMB(4000, 72, "finite") < SU2DMRGMemoryMB(4000, 144, "finite")
+
+
+def test_mpo_bond_dimension_sum(tmp_path):
+    """ the sum over the bonds of the unit cell of the number of spin 1 channels (open sources) + 2, as the infinite MPO
+        of SU2DMRG.j1j2_hamiltonian counts them (checked by hand on a chain, then on the cylinders of the runs) """
+    # a chain of 2 sites, nn bonds 0-1 and 1-2 (site 0 of the next cell), nnn bonds 0-2 and 1-3: at J2 = 0 every bond
+    # is crossed by one channel (2 + 1 each); at J2 != 0 by two (the source of the site left of the bond, and the one
+    # of the other site of the cell before, whose partner 2 sites on lies beyond the bond right of site 0 / 1)
+    chain = {"N_sites": 2, "bonds_nn": [[0, 1, 1.0], [1, 2, 1.0]], "bonds_nnn": [[0, 2, 1.0], [1, 3, 1.0]]}
+    assert MPOBondDimensionSum(chain, 0.0) == 2 * 3
+    assert MPOBondDimensionSum(chain, 1.0) == 2 * 4
+    # the cylinders measured (YC Lx 2 Ly 7, 8, J2 = 0 / 1) and the Kagome Lx 2 Ly 4 (J2 != 0)
+    for Ly, sums in [(7, (138, 224)), (8, (174, 288))]:
+        out = tmp_path / f"yc{Ly}.json"
+        geometry = ExportGeometry("YC", 2, Ly, "infinite", str(out), verbose=False)
+        assert [MPOBondDimensionSum(geometry, J2) for J2 in (0.0, 1.0)] == list(sums)
+        assert MPOBondDimensionSum(geometry, 0.125) == sums[1]  # the nnn bonds count for any J2 != 0
+    kagome = json.loads((GEOMETRIES / "kagome_infinite_Lx2_Ly4.json").read_text())
+    assert MPOBondDimensionSum(kagome, -0.02) == 362
+
+
+def test_hold_warning():
+    # held at 121600 MB (21716 MB used in the first hour), ran at 95104 MB
+    assert HoldWarning(121600, "None") is not None
+    assert HoldWarning(95104, "None") is None
+    # from an initial state the first hour is at a larger D
+    assert HoldWarning(121600, "/storage/psi.jld2") is None
+    # the YC Ly 9 run (J2 = 1, MPO bond dimension sum 360) at D = 10000 from D = 500 would be held, the YC Ly 8 run at
+    # D = 8000 (J2 = 0, 174) not
+    assert HoldWarning(SU2DMRGMemoryMB(10000, 18, "infinite", 360), "None") is not None
+    assert HoldWarning(SU2DMRGMemoryMB(8000, 16, "infinite", 174), "None") is None
 
 
 def test_create_input(tmp_path, monkeypatch):
@@ -163,15 +213,17 @@ def test_create_input(tmp_path, monkeypatch):
     J2, sector, D_list, iters, svd_min, init, mem_MB, case_folder = cases[0]
     # condor splits queue items on commas, so the D lists keep their "-"
     assert (float(J2), sector, D_list, iters, float(svd_min), init) == (-0.02, "0", "500-1000-2000", "20", 1e-7, "None")
-    assert int(mem_MB) == SU2DMRGMemoryMB(2000, 24, "infinite")
+    kagome = json.loads((GEOMETRIES / "kagome_infinite_Lx2_Ly4.json").read_text())
+    assert int(mem_MB) == SU2DMRGMemoryMB(2000, 24, "infinite", MPOBondDimensionSum(kagome, -0.02))
     assert case_folder == os.path.join("SU2Runs/", SU2CaseDirName("Kagome", 2, 4, "periodic-periodic", "infinite",
                                                                   -0.02, 0, 2000, 20, "None"))
     assert cases[1][1] == "1" and cases[1][7] != cases[0][7]
     # the initial state as an absolute path, so the job finds it from its own directory
     assert cases[2][5] == str(tmp_path / "old" / "psi.jld2") and cases[2][7].endswith("_init_from_file")
     assert cases[2][2] == "3000"
-    # the memory request from the number of sites of each lattice
-    assert int(cases[4][6]) == SU2DMRGMemoryMB(1000, 6, "infinite")
+    # the memory request from the number of sites of each lattice (infinite: and the MPO of its bonds)
+    yc6 = json.loads((GEOMETRIES / "triangular_YC_infinite_Lx1_Ly6.json").read_text())
+    assert int(cases[4][6]) == SU2DMRGMemoryMB(1000, 6, "infinite", MPOBondDimensionSum(yc6, 0.125))
     assert int(cases[5][6]) == SU2DMRGMemoryMB(200, 10, "finite")
     assert cases[5][7] == os.path.join("SU2Runs/", "Lx_3_Ly_4_bc_op_YC_rm_edges/SU2_finite_J2_0.125_D_200_iters_4")
 

@@ -830,8 +830,43 @@ def GetLatticeInitialState(initial_state, lat, initial_psi_dir, abs_magz, ordere
 
     else:
         raise ValueError("unrecognized initial state")
-        psi = None
+
+    CheckInitialStateMagnetization(psi, initial_state, abs_magz, lat.mps_sites()[0])
     return psi
+
+
+def CheckU1SymmetricMPS(psi, site, name="MPS"):
+    """ Raises a ValueError unless psi conserves the charges of site (its ChargeInfo and the physical leg charges) """
+    if psi.chinfo != site.leg.chinfo:
+        raise ValueError(f"{name} has charges {psi.chinfo}, expected the U(1) {site.leg.chinfo} of {site}")
+    for i in range(psi.L):
+        p_charges = psi.get_B(i).get_leg("p").to_qflat()
+        if not np.array_equal(np.sort(p_charges, axis=0), np.sort(site.leg.to_qflat(), axis=0)):
+            raise ValueError(f"{name} site {i} has physical charges {p_charges.ravel()}, "
+                             f"expected {site.leg.to_qflat().ravel()}")
+
+
+def MPSTwoSz(psi):
+    """ 2 S^z of the U(1) (S^z conserving) psi from its charges, per unit cell for an infinite MPS """
+    return int(psi.get_total_charge(only_physical_legs=psi.finite)[0])
+
+
+def CheckInitialStateMagnetization(psi, initial_state, abs_magz, site):
+    """
+        For an S^z conserving site (DMRG then keeps the initial S^z): raises a ValueError unless psi is U(1) symmetric
+        with 2 S^z = 2 abs_magz (per unit cell for an infinite MPS), or 2 abs_magz +- 1 for an odd number of sites.
+        E.g. stripe0 on YC with odd Ly has one more down than up spin per column.
+        Without S^z conservation the DMRG does not keep S^z, and nothing is checked.
+    """
+    if site.conserve != "Sz":
+        return
+    CheckU1SymmetricMPS(psi, site, name=f"initial state {initial_state}")
+    N_sites = psi.L
+    two_sz = MPSTwoSz(psi)
+    if abs(two_sz - 2 * abs_magz) > N_sites % 2:
+        per_cell = "" if psi.finite else " per unit cell"
+        raise ValueError(f"initial state {initial_state} has 2Sz = {two_sz}{per_cell} on {N_sites} sites, expected "
+                         f"2 abs_magz = {2 * abs_magz}{' +- 1' if N_sites % 2 else ''}")
 
 
 def BcDirString(bc):

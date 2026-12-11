@@ -592,10 +592,13 @@ def projected_spin_mps_from_C(C_up, C_dn, sector_trunc, chi_P, method="fit", chi
     """``projected_spin_mps`` from the two sector correlation matrices ``C_sigma[i, j] = <c^dag_{j sigma}
     c_{i sigma}>`` (L x L, MPS site order) of Slater determinants, e.g. those of an existing mean-field
     code that already handles the filling, zero modes and magnetization.  N_sigma = tr C_sigma, and
-    both must be projectors (checked to ``projector_tol``) with N_up + N_dn = L."""
+    both must be projectors (checked to ``projector_tol``) with N_up + N_dn = L.  Passing the same array for
+    both builds one sector MPS and uses a copy of it for the down sector (identical sectors, spin symmetric)."""
     if method not in ("fit", "zipup"):
         raise ValueError(f"unknown method {method!r}")
-    C_up, C_dn = np.asarray(C_up, dtype=DTYPE), np.asarray(C_dn, dtype=DTYPE)
+    same_sectors = C_dn is C_up
+    C_up = np.asarray(C_up, dtype=DTYPE)
+    C_dn = C_up if same_sectors else np.asarray(C_dn, dtype=DTYPE)
     L = C_up.shape[0]
     Ns = []
     for name, C in (("up", C_up), ("down", C_dn)):
@@ -627,7 +630,8 @@ def _project_sectors(C_up, C_dn, N_up, sector_trunc, chi_P, method, chi_temp, ma
     chi_temp = chi_temp or 2 * chi_P
     diag = {"timings": {}, "N_up": int(N_up), "N_dn": int(C_up.shape[0] - N_up)}
     psi_up = sector_mps(C_up, trunc_up)
-    psi_dn = sector_mps(C_dn, trunc_dn)
+    # the same correlation matrix and truncation for both sectors: one sector MPS
+    psi_dn = psi_up.copy() if (C_dn is C_up and trunc_dn is trunc_up) else sector_mps(C_dn, trunc_dn)
     sd = SectorData(psi_up, psi_dn, N_up)
     diag["timings"]["sectors"] = time.perf_counter() - t0
     diag["chi0_up"], diag["chi0_dn"] = sd.chi_up, sd.chi_dn

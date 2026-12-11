@@ -115,6 +115,9 @@ def _IsDefaultIntParam(value):
 
 GUTZ_METHOD_TEMFPY = "temfpy"
 GUTZ_METHOD_FACTORIZED = "factorized"
+# columns of the short finite cylinder an iMPS unit cell is cut from, in unit cells (the long one has one more);
+# Gutzwiller.Lx_short_factor_temfpy_iMPS, the iMPS_Lx_factor input
+IMPS_LX_FACTOR_DEFAULT = 50
 
 
 def ResolveSectorChiMax(sector_chi_max, chi_max, bc_MPS="finite"):
@@ -181,13 +184,16 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
                           gs_manifold_index, model_type, norm_magz, monopole_Q, svd_min=None,
                           jastrow_nn_zz=0.0, jastrow_chi_max=None, jastrow_nn_xy=0.0, jastrow_trotter_res=None,
                           z2_bond_sign=None, virtual_parity=None, helical=False, remove_sites=None, nnn_hopping=0.0,
-                          circ_hopping=1.0, gutz_method=None, sector_chi_max=None):
+                          circ_hopping=1.0, gutz_method=None, sector_chi_max=None, iMPS_Lx_factor=None,
+                          fact_max_sweeps=None):
     # helical: the helical YC cylinder, YCLy-1 in the notation of He et al., PRX 7, 031020 (2017)
     # nnn_hopping: NNN hopping of the Dirac pi flux ansatz, _tnnn_<nnn_hopping> at the end when nonzero
     # circ_hopping: hopping around the YC cylinder relative to the other NN bonds, _tcirc_<circ_hopping> at the end
     #               when not 1
     # gutz_method, sector_chi_max: _fact_chi0_<sector chi> at the very end for the factorized projection
     #                              (GutzMethodDirTag)
+    # iMPS_Lx_factor: _Lxfac_<iMPS_Lx_factor> at the very end for an iMPS when not IMPS_LX_FACTOR_DEFAULT
+    # fact_max_sweeps: _fsweeps_<fact_max_sweeps> at the very end when set (the factorized projection only)
     # remove_sites: _rm_<remove_sites> after the gsindex (validated by ParseRemovedSites, before any job is sent)
     # the default gs_manifold_index and monopole_Q (0) are left out (GsIndexDirTag, GutzwillerCaseNameSuffix); the dirs
     # of the runs from before keep them, see PostProcess.DropDefaultTagsFromDirNames
@@ -213,6 +219,11 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
     if circ_hopping is not None and float(circ_hopping) != 1.0:
         case_name += f"_tcirc_{float(circ_hopping)}"
     case_name += GutzMethodDirTag(gutz_method, sector_chi_max, chi_max, bc_MPS)
+    if bc_MPS == "infinite" and iMPS_Lx_factor is not None and int(iMPS_Lx_factor) != IMPS_LX_FACTOR_DEFAULT:
+        case_name += f"_Lxfac_{int(iMPS_Lx_factor)}"
+    if fact_max_sweeps is not None and str(fact_max_sweeps) != "None":
+        assert str(gutz_method) == GUTZ_METHOD_FACTORIZED, "fact_max_sweeps is for the factorized projection"
+        case_name += f"_fsweeps_{int(fact_max_sweeps)}"
 
     case_name += "/"
     return main_results_dir + case_name

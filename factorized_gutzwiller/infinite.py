@@ -176,7 +176,42 @@ class _BraKetVariationalApplyMPO(VariationalApplyMPO):
 
     def __init__(self, psi, ket, U_MPO, options, c_mask=None):
         self._ket, self._c_mask = ket, c_mask
+        self.sweep_history = []   # per sweep: max theta diff, max truncation error, wall time
         super().__init__(psi, U_MPO, options)
+
+    def run_iteration(self):
+        """One sweep, recording its convergence: the largest 1 - |<theta_old|theta_new>| of its two-site updates
+        (what tol_theta_diff tests), the largest discarded weight of their truncations to chi_P and, unless the
+        option 'track_fidelity' is False, the infidelity per unit cell between the iMPS before and after the sweep
+        (1 - F, F = imps_fidelity_per_cell(..., normalize=True)): a direct measure of how far the sweep moved the
+        state, where theta_diff is the square of the local change of one two-site update."""
+        import time
+        track = self.options.get('track_fidelity', True, bool)
+        if track and getattr(self, '_fidelity_previous', None) is None:
+            # dense unit cell before the sweep and the dominant eigenvalue of its own transfer matrix; later sweeps
+            # reuse those of the end of the previous sweep (same tensors), two eigenvalue problems per sweep
+            A = _dense_spin(self.psi)
+            self._fidelity_previous = (A, _transfer_dominant_eigenvalue(A, A))
+        t0 = time.perf_counter()
+        result = super().run_iteration()
+        entry = {"sweep": int(self.sweeps),   # sweep() has counted it already
+                 "max_theta_diff": float(max(self._theta_diff)) if self._theta_diff else None,
+                 "max_trunc_err": float(result.eps), "wall_time": time.perf_counter() - t0}
+        if track:
+            t1 = time.perf_counter()
+            A, eta_AA = self._fidelity_previous
+            self._fidelity_previous = None
+            B = _dense_spin(self.psi)
+            eta_BB = _transfer_dominant_eigenvalue(B, B)
+            F = _transfer_dominant_eigenvalue(A, B) / np.sqrt(eta_AA * eta_BB)
+            entry["infidelity_per_cell"] = 1.0 - float(F)
+            self._fidelity_previous = (B, eta_BB)
+            entry["fidelity_time"] = time.perf_counter() - t1
+        self.sweep_history.append(entry)
+        infid = f", 1 - F per cell vs the previous sweep {entry['infidelity_per_cell']:.3e}" if track else ""
+        print(f"factorized iMPS fit sweep {entry['sweep']}: max theta diff {entry['max_theta_diff']}, "
+              f"max truncation error {entry['max_trunc_err']:.3e}{infid}, {entry['wall_time']:.1f}s", flush=True)
+        return result
 
     def init_env(self, U_MPO, resume_data=None, orthogonal_to=None):
         """Random boundary environments, iterated over ``start_env_sites`` sites (normalized after every cell),
@@ -225,16 +260,18 @@ def to_spin_none(psi):
 
 
 def fit_infinite(guess, sd: SectorCellData, chi_P, max_sweeps=20, min_sweeps=2, svd_min=1e-10,
-                 start_env_sites=None, tol_theta_diff=1e-10, c_parity=None, conserve="Sz"):
+                 start_env_sites=None, tol_theta_diff=1e-10, c_parity=None, conserve="Sz", track_fidelity=True):
     """Variational infinite fit of a normalized chi_P iMPS to P_G |psi_up psi_dn>, from the iMPS ``guess``
     (a SpinHalfSite iMPS with L = cell sites; Sz-conserving for ``conserve="Sz"``).  ``c_parity`` in
     {None, 0, 1}: restrict the starting environments to (q_up + q_dn) % 2 == c_parity on the cell-boundary
     bonds (c is conserved by P_G, so the restriction persists).  ``conserve="Sz"`` uses block-sparse charged
-    tensors (``SectorCellData.charged_mpo_and_ket``), ``None`` dense ones.  Returns the fitted iMPS and the
+    tensors (``SectorCellData.charged_mpo_and_ket``), ``None`` dense ones.  ``track_fidelity``: record the
+    infidelity per cell between successive sweeps (``engine.sweep_history``).  Returns the fitted iMPS and the
     TeNPy engine."""
     options = {'trunc_params': {'chi_max': chi_P, 'svd_min': svd_min}, 'max_sweeps': max_sweeps,
                'min_sweeps': min_sweeps, 'max_trunc_err': None, 'tol_theta_diff': tol_theta_diff,
-               'start_env_sites': start_env_sites if start_env_sites is not None else 10 * sd.L}
+               'start_env_sites': start_env_sites if start_env_sites is not None else 10 * sd.L,
+               'track_fidelity': track_fidelity}
     if conserve == "Sz":
         if guess.sites[0].conserve != 'Sz':
             raise ValueError("conserve='Sz' needs an Sz-conserving initial iMPS")
@@ -254,16 +291,28 @@ def fit_infinite(guess, sd: SectorCellData, chi_P, max_sweeps=20, min_sweeps=2, 
         mask = ((Qu0[:, None] + Qd0[None, :]) % 2 == c_parity)
     engine = _BraKetVariationalApplyMPO(phi, ket, mpo, options, c_mask=mask)
     engine.run()
+    engine._fidelity_previous = None   # the dense unit cell of the fidelity tracking
     phi.canonical_form()
     return phi, engine
 
 
-def imps_fidelity_per_cell(a, b):
+def imps_fidelity_per_cell(a, b, normalize=False):
     """|dominant eigenvalue| of the mixed transfer matrix of two normalized iMPS (dense, any charges):
-    the fidelity per unit cell |<a|b>|^(1/N_cells)."""
+    the fidelity per unit cell |<a|b>|^(1/N_cells).  normalize: divide by sqrt(|eta_aa| |eta_bb|), the dominant
+    eigenvalues of the transfer matrices of a and b, for iMPS whose B tensors are not exactly right canonical (e.g.
+    in the middle of a variational fit)."""
+    A, B = _dense_spin(a), _dense_spin(b)
+    eta = _transfer_dominant_eigenvalue(A, B)
+    if normalize:
+        eta /= np.sqrt(_transfer_dominant_eigenvalue(A, A) * _transfer_dominant_eigenvalue(B, B))
+    return float(eta)
+
+
+def _transfer_dominant_eigenvalue(A, B):
+    """|dominant eigenvalue| of the mixed transfer matrix of the dense (vL, p, vR) unit cells A (conjugated), B."""
     from scipy.sparse.linalg import LinearOperator, eigs
-    A = [np.transpose(x, (1, 0, 2)) for x in _dense_spin(a)]     # p, vL, vR
-    B = [np.transpose(x, (1, 0, 2)) for x in _dense_spin(b)]
+    A = [np.transpose(x, (1, 0, 2)) for x in A]     # p, vL, vR
+    B = [np.transpose(x, (1, 0, 2)) for x in B]
     da, db = A[0].shape[1], B[0].shape[1]
 
     def mv(v):
@@ -297,14 +346,16 @@ def nn_sz_and_ss(psi, bonds):
     return float(np.mean(zz)), float(np.mean(ss))
 
 
-def initial_imps_from_finite(C_short_finite, C_long_finite, sites_per_cell, cut_long, chi0, chi_P, Ly):
+def initial_imps_from_finite(C_short_finite, C_long_finite, sites_per_cell, cut_long, chi0, chi_P, Ly,
+                             split=split_particle_hole):
     """Bulk unit cell of the factorized finite projections of two cylinders that differ by one cell
     (C_*_finite: particle-hole correlation matrices of the finite chains), cut out by temfpy's MPS_to_iMPS
-    with the cell starting at site ``cut_long`` of the long chain.  Returns (iMPS, iMPSError, finite diags)."""
+    with the cell starting at site ``cut_long`` of the long chain.  ``split``: C -> (C_up, C_dn) of the sectors.
+    Returns (iMPS, iMPSError, finite diags)."""
     from .core import projected_spin_mps_from_C
     mps, diags = [], []
     for C in (C_short_finite, C_long_finite):
-        C_up, C_dn = split_particle_hole(C)
+        C_up, C_dn = split(C)
         m, d = projected_spin_mps_from_C(C_up, C_dn, {"chi_max": chi0, "svd_min": 1e-7, "degeneracy_tol": 1e-12},
                                          chi_P=chi_P, method="fit", max_sweeps=4, tol=1e-8, track_memory=False)
         mps.append(m)

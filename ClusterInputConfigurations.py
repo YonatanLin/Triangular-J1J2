@@ -96,16 +96,22 @@ gutzwiller_input_params = [
                                    # other NN bonds
     ("gutz_method", str, "temfpy"),  # temfpy: abrikosov_ph of the interleaved Slater MPS (bond dimension chi_max);
                                      # factorized: per spin sector Slater (i)MPS, variational fit to chi_max
-                                     # (Gutzwiller.FactorizedGutzwillerProjection / ...Infinite; no pairing, and
-                                     # norm_magz = 0 for an iMPS)
-    ("sector_chi_max", optional_int, None)  # factorized: bond dimension of each sector Slater (i)MPS, None: ceil(sqrt(
+                                     # (Gutzwiller.FactorizedGutzwillerProjection / ...Infinite; spin symmetric, no
+                                     # pairing, norm_magz = 0)
+    ("sector_chi_max", optional_int, None),  # factorized: bond dimension of each sector Slater (i)MPS, None: ceil(sqrt(
                                             # chi_max)) finite, ceil(chi_max / 2) infinite (Main.ResolveSectorChiMax)
+    ("iMPS_Lx_factor", int, 50),  # iMPS: the unit cell is cut from finite cylinders of iMPS_Lx_factor and one more
+                                 # unit cells (both routes), Main.IMPS_LX_FACTOR_DEFAULT; _Lxfac_<n> in the dir name
+                                 # when not 50
+    ("fact_max_sweeps", optional_int, None)  # factorized: maximal variational fit sweeps, None: 10 finite, 20
+                                             # infinite; _fsweeps_<n> in the dir name when set
 ]
 
 # the Kagome Gutzwiller run has the triangular parameters without the triangular geometry, ansatz choice, site
-# removal, hopping anisotropy and projection method, in the same order
+# removal, hopping anisotropy, projection method, iMPS cylinder length and fit sweeps, in the same order
 triangular_only_gutzwiller_params = ("geometry", "model_type", "z2_bond_sign", "helical", "remove_sites",
-                                     "circ_hopping", "gutz_method", "sector_chi_max")
+                                     "circ_hopping", "gutz_method", "sector_chi_max", "iMPS_Lx_factor",
+                                     "fact_max_sweeps")
 kagome_gutzwiller_input_params = [param for param in gutzwiller_input_params
                                   if param[0] not in triangular_only_gutzwiller_params]
 

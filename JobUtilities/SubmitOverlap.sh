@@ -3,6 +3,7 @@
 #   ./SubmitOverlap.sh <dir1> <dir2> [mem=<MB>] [cpus=<n>] [psi1=<pkl>] [psi2=<pkl>]
 # The directories may be relative or have a trailing slash. Result: <dir1>/overlap_with_<dir2 name>.txt
 export PATH="/Local/ph_keselman/anaconda3/envs/tenpy/bin/:$PATH"
+# A directory of an SU(2) DMRG run uses its state converted to U(1), <dir>/u1 (an error if it has none).
 set -e
 if [ $# -lt 2 ]; then
     echo "usage: $0 <dir1> <dir2> [mem=<MB>] [cpus=<n>] [psi1=<pkl>] [psi2=<pkl>]"
@@ -13,5 +14,11 @@ dir2=$(realpath "$2")
 shift 2
 for d in "$dir1" "$dir2"; do
     [ -d "$d" ] || { echo "no such directory: $d"; exit 1; }
+    # an SU(2) DMRG run (psi.jld2 or u1/, symlinks too): its state is the U(1) export u1/ (SU2DMRG/export_u1.jl)
+    if [ -e "$d/psi.jld2" ] || [ -L "$d/psi.jld2" ] || [ -e "$d/u1" ] || [ -L "$d/u1" ]; then
+        [ -f "$d/u1/u1_mps.json" ] || { echo "SU(2) DMRG run without the U(1) state $d/u1/u1_mps.json" \
+            "(julia --project=SU2DMRG SU2DMRG/export_u1.jl $d/psi.jld2 $d/u1)"; exit 1; }
+        echo "SU(2) DMRG run, the U(1) state: $d/u1"
+    fi
 done
 condor_submit "$(dirname "$(realpath "$0")")/SendJobsOverlap.sub" dir1="$dir1" dir2="$dir2" "$@"

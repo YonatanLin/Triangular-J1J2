@@ -1,13 +1,15 @@
 """
 Structure factor panels of the article's DMRG vs Gutzwiller figures: S(k) of each run (Voronoi cells, as in the runs'
-own momentum_space_correlations plots), all runs of a figure on one color scale from the smallest minimum to the
-largest maximum among them. Reads ks.csv and spin_corr_k.csv of each run directory in the Article folder and saves
-momentum_space_correlations_shared_cscale.pdf next to them.
+own momentum_space_correlations plots, without the k-point dots), the runs of a group on one color scale from the
+smallest minimum to the largest maximum among them. Reads ks.csv and spin_corr_k.csv of each run directory in the
+Article folder and saves momentum_space_correlations_shared_cscale.pdf next to them.
 
     python ArticleFigures/shared_color_scale_structure_factors.py          (from the Code folder)
 
-Fig. 2: triangular YC8 at J2 = 0.125, the two iDMRG sectors and the flux pi Dirac Gutzwiller states (vpar 0, 1).
-Fig. 3: kagome YC4, the iDMRG states at J2 = +-0.02 and the flux pi Dirac Gutzwiller states (vpar 0, 1).
+Fig. 2: triangular YC8 at J2 = 0.125, the two iDMRG sectors and the flux pi Dirac Gutzwiller states (vpar 0, 1), all
+        four on one scale.
+Fig. 3: kagome YC4, the iDMRG states at J2 = +-0.02 and the flux pi Dirac Gutzwiller states (vpar 0, 1), one scale per
+        matching pair (the chevron pair has a much weaker maximum).
 """
 import sys
 from pathlib import Path
@@ -29,23 +31,24 @@ OUTPUT_NAME = "momentum_space_correlations_shared_cscale.pdf"
 
 TRIANGULAR_DMRG = "TriangularJ1J2DMRG_11_14/Lx_2_Ly_8_bc_pp_YC"
 TRIANGULAR_GUTZ = "PiFluxGutzwiller_10_31/Dirac_infinite_Lx_2_Ly_8_chi_25000_flux_1.0_YC_gsindex_0_monQ_0"
-TRIANGULAR_RUNS = [f"{TRIANGULAR_DMRG}/infinite_init_from_file_120_conserve_1_J2_0.125_chi_5000_maxsweeps_30_mix_0",
-                   f"{TRIANGULAR_DMRG}/infinite_init_stripe60_conserve_1_J2_0.125_chi_10000_maxsweeps_30_mix_0",
-                   f"{TRIANGULAR_GUTZ}_vpar_0",
-                   f"{TRIANGULAR_GUTZ}_vpar_1"]
+# color scale groups: lists of run directories sharing a color scale
+TRIANGULAR_GROUPS = [[f"{TRIANGULAR_DMRG}/infinite_init_from_file_120_conserve_1_J2_0.125_chi_5000_maxsweeps_30_mix_0",
+                      f"{TRIANGULAR_DMRG}/infinite_init_stripe60_conserve_1_J2_0.125_chi_10000_maxsweeps_30_mix_0",
+                      f"{TRIANGULAR_GUTZ}_vpar_0",
+                      f"{TRIANGULAR_GUTZ}_vpar_1"]]
 
 KAGOME_DMRG = "KagomeJ1J2DMRG_11_28/Kagome_Lx_2_Ly_4_bc_pp"
 KAGOME_GUTZ = "KagomeGutzwiller_11_28/Kagome_infinite_Lx_2_Ly_4_chi_10000_flux_1.0"
-KAGOME_RUNS = [f"{KAGOME_DMRG}/infinite_init_Random_conserve_True_J2_0.02_chi_10000_maxsweeps_30",
-               f"{KAGOME_DMRG}/infinite_init_Random_conserve_True_J2_-0.02_chi_10000_maxsweeps_30",
-               f"{KAGOME_GUTZ}_vpar_0",
-               f"{KAGOME_GUTZ}_vpar_1"]
+KAGOME_GROUPS = [[f"{KAGOME_DMRG}/infinite_init_Random_conserve_True_J2_0.02_chi_10000_maxsweeps_30",  # isotropic
+                  f"{KAGOME_GUTZ}_vpar_0"],
+                 [f"{KAGOME_DMRG}/infinite_init_Random_conserve_True_J2_-0.02_chi_10000_maxsweeps_30",  # chevron
+                  f"{KAGOME_GUTZ}_vpar_1"]]
 
 
 def _plot_triangular(ax, ks, Sk):
     # the reciprocal basis of the 1x1 YC lattice tiles the BZ; the runs don't keep their lattice.pkl
     lat = _reference_lattice()
-    _, artist = plot_structure_factor(ks, Sk, lat, ax, mode="voronoi")
+    _, artist = plot_structure_factor(ks, Sk, lat, ax, mode="voronoi", show_kpoints=False)
     lat.plot_brillouin_zone(ax)
     return artist
 
@@ -53,7 +56,7 @@ def _plot_triangular(ax, ks, Sk):
 def _plot_kagome(ax, ks, Sk):
     # as KagomeDMRGSpec / KagomeGutzwillerSpec: the period of S(k) is the extended BZ, drawn with its neighbours
     lat = BuildKagomeLattice(1, 1, SpinHalfSite(None), "finite", bc="periodic")
-    _, artist = plot_structure_factor(ks, Sk, lat, ax, mode="voronoi", n_repeat=1)
+    _, artist = plot_structure_factor(ks, Sk, lat, ax, mode="voronoi", n_repeat=1, show_kpoints=False)
     PlotKagomeBrillouinZone(ax)
     return artist
 
@@ -80,6 +83,8 @@ def PlotSharedColorScale(runs, plot_panel, article_dir=ARTICLE_DIR):
 
 if __name__ == "__main__":
     print("Fig. 2, triangular YC8")
-    PlotSharedColorScale(TRIANGULAR_RUNS, _plot_triangular)
+    for group in TRIANGULAR_GROUPS:
+        PlotSharedColorScale(group, _plot_triangular)
     print("Fig. 3, kagome YC4")
-    PlotSharedColorScale(KAGOME_RUNS, _plot_kagome)
+    for group in KAGOME_GROUPS:
+        PlotSharedColorScale(group, _plot_kagome)

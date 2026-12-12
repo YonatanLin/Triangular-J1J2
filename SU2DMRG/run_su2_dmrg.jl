@@ -151,6 +151,8 @@ function main(args)
 
     ψ0, stages = opts["fresh"] ? (nothing, Any[]) : load_checkpoint(out_dir, opts["D"])
     if isnothing(ψ0) && !isnothing(opts["init"])
+        println("initial state: $(abspath(opts["init"]))")
+        flush(stdout)
         ψ0 = JLD2.load(opts["init"], "psi")
     end
     D_todo, iters_todo = opts["D"][length(stages)+1:end], opts["iters"][length(stages)+1:end]

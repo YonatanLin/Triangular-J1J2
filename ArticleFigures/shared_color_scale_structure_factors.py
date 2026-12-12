@@ -10,6 +10,7 @@ Fig. 2: triangular YC8 at J2 = 0.125, the two iDMRG sectors and the flux pi Dira
         four on one scale.
 Fig. 3: kagome YC4, the iDMRG states at J2 = +-0.02 and the flux pi Dirac Gutzwiller states (vpar 0, 1), one scale per
         matching pair (the chevron pair has a much weaker maximum).
+Fig. 5: odd triangular YC7, the flux 0 Dirac Gutzwiller states (factorized, vpar 0, 1), on one scale.
 """
 import sys
 from pathlib import Path
@@ -36,6 +37,10 @@ TRIANGULAR_GROUPS = [[f"{TRIANGULAR_DMRG}/infinite_init_from_file_120_conserve_1
                       f"{TRIANGULAR_DMRG}/infinite_init_stripe60_conserve_1_J2_0.125_chi_10000_maxsweeps_30_mix_0",
                       f"{TRIANGULAR_GUTZ}_vpar_0",
                       f"{TRIANGULAR_GUTZ}_vpar_1"]]
+
+ODD_GUTZ = "PiFluxGutzwiller_12_8/Dirac_infinite_Lx_2_Ly_7_chi_2500_flux_0.0_YC"
+ODD_GROUPS = [[f"{ODD_GUTZ}_vpar_0_fact_chi0_1000",
+               f"{ODD_GUTZ}_vpar_1_fact_chi0_1000"]]
 
 KAGOME_DMRG = "KagomeJ1J2DMRG_11_28/Kagome_Lx_2_Ly_4_bc_pp"
 KAGOME_GUTZ = "KagomeGutzwiller_11_28/Kagome_infinite_Lx_2_Ly_4_chi_10000_flux_1.0"
@@ -88,3 +93,6 @@ if __name__ == "__main__":
     print("Fig. 3, kagome YC4")
     for group in KAGOME_GROUPS:
         PlotSharedColorScale(group, _plot_kagome)
+    print("Fig. 5, triangular YC7")
+    for group in ODD_GROUPS:
+        PlotSharedColorScale(group, _plot_triangular)

@@ -130,7 +130,7 @@ def test_dmrg_run_and_post_process(tmp_path, monkeypatch):
     monkeypatch.setattr(Main, "local", False)  # results in the working directory, no plt.show()
     monkeypatch.chdir(tmp_path)
     Main.TriangularJ1J2DMRG(Lx, Ly, "open-periodic", "finite", geometry="YC", remove_sites="edges", conserve=True,
-                            initial_state="Random", J2=J2, chi_max=40, max_sweeps=8)
+                            initial_state="Random", J2=J2, chi_max=40, max_sweeps=8, ramp=False)
 
     lat, psi = LoadLattice(tmp_path), LoadPsi(tmp_path, "psi_gs.pkl")
     assert HasRemovedSites(lat) and lat.N_sites == psi.L == Lx * Ly - 2

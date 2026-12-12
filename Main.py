@@ -83,13 +83,46 @@ def ResolveJastrowTrotterRes(jastrow_trotter_res):
 # fermion number parity of the virtual legs kept by the infinite Gutzwiller projection (see Gutzwiller.iMPSAbrikosovPH);
 # finite MPS only have the even sector
 VIRTUAL_PARITY_DEFAULT = 1
+# virtual_parity "both": project the same Slater iMPS to both parities, saving each in its own case directory (the
+# one of the explicit virtual_parity 0 / 1); TeMFpy route and infinite MPS only
+VIRTUAL_PARITY_BOTH = "both"
+
+
+def IsBothVirtualParities(virtual_parity):
+    return isinstance(virtual_parity, str) and virtual_parity.strip().lower() == VIRTUAL_PARITY_BOTH
 
 
 def ResolveVirtualParity(virtual_parity, bc_MPS):
-    """ virtual_parity, or its default if None (0 for a finite MPS) """
+    """ virtual_parity (0, 1 or VIRTUAL_PARITY_BOTH), or its default if None (0 for a finite MPS) """
     if virtual_parity is None or str(virtual_parity) == "None":
         return 0 if bc_MPS == "finite" else VIRTUAL_PARITY_DEFAULT
+    if IsBothVirtualParities(virtual_parity):
+        return VIRTUAL_PARITY_BOTH
     return int(virtual_parity)
+
+
+def VirtualParitiesToRun(virtual_parity, bc_MPS, gutz_method=None):
+    """
+        The virtual parities of the sectors a Gutzwiller run projects to: [p], or [0, 1] for VIRTUAL_PARITY_BOTH, which
+        needs an infinite MPS (a finite MPS only has the even sector) and the TeMFpy route (the factorized route
+        fits each parity separately, so sharing the Slater iMPS saves little: submit one job per parity).
+    """
+    resolved = ResolveVirtualParity(virtual_parity, bc_MPS)
+    if resolved != VIRTUAL_PARITY_BOTH:
+        return [resolved]
+    if bc_MPS == "finite":
+        raise ValueError(f"virtual_parity={VIRTUAL_PARITY_BOTH!r} is for an infinite MPS, a finite MPS only has the "
+                         f"even virtual parity sector")
+    if gutz_method is not None and str(gutz_method) not in ("None", GUTZ_METHOD_TEMFPY):
+        raise NotImplementedError(f"virtual_parity={VIRTUAL_PARITY_BOTH!r} is for the {GUTZ_METHOD_TEMFPY!r} "
+                                  f"gutz_method, the {gutz_method!r} route fits each parity separately: send one job "
+                                  f"per virtual_parity")
+    return [0, 1]
+
+
+def VirtualParityDirTag(virtual_parity):
+    """ the number after _vpar_ in a case directory name """
+    return VIRTUAL_PARITY_BOTH if IsBothVirtualParities(virtual_parity) else int(virtual_parity)
 
 
 def JastrowTrotterResDirTag(jastrow_trotter_res, prefix, suffix):
@@ -103,8 +136,9 @@ def JastrowTrotterResDirTag(jastrow_trotter_res, prefix, suffix):
 def ChangeChiInDMRGParams(dmrg_params, chi_max, ramp=True):
     """ chi_max of the DMRG, reached by the default chi ramp, or from the first sweep if not ramp """
     dmrg_params["trunc_params"]["chi_max"] = chi_max
-    assert(chi_1 < chi_2)
-    assert(chi_2 < chi_max)
+    if ramp:
+        assert(chi_1 < chi_2)
+        assert(chi_2 < chi_max)
     dmrg_params["chi_list"] = {0: chi_1, 3: chi_2, 7: chi_max} if ramp else {0: chi_max}
 
 
@@ -166,7 +200,7 @@ def GutzwillerCaseNameSuffix(norm_magz, monopole_Q, svd_min=None, jastrow_nn_zz=
         if jastrow_chi_max is not None and str(jastrow_chi_max) != "None":
             case_name += f"_jaschi_{jastrow_chi_max}"
     if virtual_parity is not None and str(virtual_parity) != "None":
-        case_name += f"_vpar_{int(virtual_parity)}"
+        case_name += f"_vpar_{VirtualParityDirTag(virtual_parity)}"
     return case_name
 
 
@@ -198,6 +232,7 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
     # the default gs_manifold_index and monopole_Q (0) are left out (GsIndexDirTag, GutzwillerCaseNameSuffix); the dirs
     # of the runs from before keep them, see PostProcess.DropDefaultTagsFromDirNames
     removes_sites = ParseRemovedSites(remove_sites, Lx, Ly, geometry) is not None
+    VirtualParitiesToRun(virtual_parity, bc_MPS, gutz_method)  # validated before any job is sent
     if parse_bool(helical):
         assert geometry == "YC", "the helical cylinder is implemented for YC only"
         geometry = f"YC{Ly}-1"
@@ -297,6 +332,7 @@ def CreateOverlapsCaseDir(main_results_dir, **kwargs):
         fixed_params_dir += JastrowTrotterResDirTag(jastrow_trotter_res, "jasRes_", "_")
     if jastrow_chi_max is not None and str(jastrow_chi_max) != "None":
         fixed_params_dir += f"jaschi_{jastrow_chi_max}_"
+    assert not IsBothVirtualParities(virtual_parity), "an overlap needs a single virtual parity, not 'both'"
     # the default virtual parity is left out, so that None and the explicit default share a directory
     if ResolveVirtualParity(virtual_parity, bc_MPS) != ResolveVirtualParity(None, bc_MPS):
         fixed_params_dir += f"vpar_{int(virtual_parity)}_"
@@ -1544,6 +1580,7 @@ def GutzwillerDMRGOverlaps(scanned_parameter_name, scanned_parameter_values, gut
                            dmrg_mixer=None, virtual_parity=None, **kwargs):
     if scanned_parameter_name not in HAMILTONIAN_SCAN_PARAMS | GUTZWILLER_SCAN_PARAMS:
         raise ValueError(f"Scanning {scanned_parameter_name} is not supported")
+    assert not IsBothVirtualParities(virtual_parity), "an overlap needs a single virtual parity, not 'both'"
     gutzwiller_scan = scanned_parameter_name in GUTZWILLER_SCAN_PARAMS
 
     overlaps = []

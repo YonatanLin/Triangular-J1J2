@@ -30,7 +30,7 @@ from Main import (AbsMagzFromNormMagz, BuildTriangularLattice, TriangularXC, LxI
                   calculateStructureFactorAtSpecialPoints, getTriangularLatticeSpecielBzPoints, KagomeSpecialBzPoints,
                   BuildKagomeLattice, PlotKagomeBrillouinZone, glob_results_dir, code_dir, meetings_dir,
                   model_type_dirac, model_type_Z2, pauli_x, pauli_y, pauli_z, ResolveJastrowTrotterRes,
-                  ResolveVirtualParity, RemovedSitesDisabled, GUTZ_METHOD_TEMFPY, GUTZ_METHOD_FACTORIZED,
+                  ResolveVirtualParity, VirtualParitiesToRun, RemovedSitesDisabled, GUTZ_METHOD_TEMFPY, GUTZ_METHOD_FACTORIZED,
                   ResolveSectorChiMax, IMPS_LX_FACTOR_DEFAULT)
 
 svd_min_slater_default = 5e-7
@@ -1981,6 +1981,9 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
                          FactorizedGutzwillerProjection (finite) / FactorizedGutzwillerProjectionInfinite.
         virtual_parity: fermion number parity of the virtual legs kept in the projected iMPS (see iMPSAbrikosovPH),
                         None means Main.VIRTUAL_PARITY_DEFAULT (0 for finite MPS, which only have the even sector).
+                        "both" (infinite MPS, TeMFpy route): the one Slater iMPS is projected to both parities, each saved,
+                        with its correlations, in the case directory of the explicit virtual_parity 0 / 1 (next to the
+                        job directory on the cluster); this saves building the Slater iMPS twice.
         jastrow_nn_zz: v of the Jastrow factor exp(-v sum_<ij> Sz_i Sz_j) applied after the projection (0 = none).
         jastrow_nn_xy: v of the Jastrow factor exp(-v sum_<ij> (Sx_i Sx_j + Sy_i Sy_j)) applied after the projection
                        (0 = none), Trotterized with ceil(|jastrow_nn_xy| / jastrow_trotter_res) second order steps.
@@ -1997,6 +2000,9 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
         raise NotImplementedError("the factorized projection needs identical up and down sectors: zero magnetization "
                                   "only (FactorizedSectorCorrelationMatrices)")
 
+    parities = VirtualParitiesToRun(virtual_parity, bc_MPS, gutz_method)  # raises for an unsupported 'both'
+    both = len(parities) > 1
+
     print(f"norm_magz: {norm_magz}")
     site = FermionSite(conserve='N')
     spin_site = SpinHalfSite(conserve='Sz')
@@ -2007,25 +2013,31 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
     spinfull = True
     particle_hole = spinfull
     debug = False
-    if local:
-        results_dir = spec.case_dir(gutzwiller_results_dir, Lx, Ly, chi_max, flux, bc_MPS, gs_manifold_index,
-                                    norm_magz, monopole_Q, svd_min=svd_min, jastrow_nn_zz=jastrow_nn_zz,
-                                    jastrow_chi_max=jastrow_chi_max, jastrow_nn_xy=jastrow_nn_xy,
-                                    jastrow_trotter_res=jastrow_trotter_res, virtual_parity=virtual_parity,
-                                    gutz_method=gutz_method, sector_chi_max=sector_chi_max,
-                                    **({} if iMPS_Lx_factor == Lx_short_factor_temfpy_iMPS
-                                       else {"iMPS_Lx_factor": iMPS_Lx_factor}),
-                                    **({} if fact_max_sweeps is None else {"fact_max_sweeps": fact_max_sweeps}))
-    else:
-        results_dir = "./"
     assert((bc_MPS == "finite") or (bc_MPS == "infinite"))
     finite = (bc_MPS == "finite")
+    assert all(parity in (0, 1) for parity in parities), f"virtual_parity must be 0, 1 or 'both', got {parities}"
+    assert not finite or parities == [0], "finite MPS only have the even virtual parity sector"
+
+    def ParityResultsDir(case_virtual_parity):
+        """ the results directory of a parity: for 'both' the one of the explicit virtual_parity, next to the case
+            directory of the job (./) on the cluster """
+        if not local and not both:
+            return "./"
+        return spec.case_dir(gutzwiller_results_dir if local else "../", Lx, Ly, chi_max, flux, bc_MPS,
+                             gs_manifold_index, norm_magz, monopole_Q, svd_min=svd_min, jastrow_nn_zz=jastrow_nn_zz,
+                             jastrow_chi_max=jastrow_chi_max, jastrow_nn_xy=jastrow_nn_xy,
+                             jastrow_trotter_res=jastrow_trotter_res, virtual_parity=case_virtual_parity,
+                             gutz_method=gutz_method, sector_chi_max=sector_chi_max,
+                             **({} if iMPS_Lx_factor == Lx_short_factor_temfpy_iMPS
+                                else {"iMPS_Lx_factor": iMPS_Lx_factor}),
+                             **({} if fact_max_sweeps is None else {"fact_max_sweeps": fact_max_sweeps}))
+
+    # before Lx is replaced by that of the lattice, and svd_min by its default
+    results_dirs = [ParityResultsDir(parity if both else virtual_parity) for parity in parities]
+    results_dir = None if both else results_dirs[0]   # the Slater step has no results for an iMPS
 
     if svd_min is None:
         svd_min = svd_min_slater_default
-    virtual_parity = ResolveVirtualParity(virtual_parity, bc_MPS)
-    assert virtual_parity in (0, 1), f"virtual_parity must be 0 or 1, got {virtual_parity}"
-    assert not finite or virtual_parity == 0, "finite MPS only have the even virtual parity sector"
     slater_trunc_par = {"chi_max": chi_max, "svd_min": svd_min, "degeneracy_tol": 1e-12}
 
     psi_pi_flux, C, fermion_lat = GetFluxSlaterMPS(spec, Lx, Ly, spinfull, site, slater_trunc_par, bc_MPS,
@@ -2035,15 +2047,7 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
                                                    build_mps=not factorized)
     # np.savetxt(results_dir + "C_slater.csv", C)
 
-    if factorized:
-        if finite:
-            psi_pi_flux = FactorizedGutzwillerProjection(C, chi_max, sector_chi_max, svd_min, results_dir,
-                                                         **FactMaxSweepsKwargs(fact_max_sweeps))
-        else:
-            psi_pi_flux = FactorizedGutzwillerProjectionInfinite(C, Ly, chi_max, sector_chi_max, svd_min,
-                                                                 virtual_parity, results_dir,
-                                                                 **FactMaxSweepsKwargs(fact_max_sweeps))
-    else:
+    if not factorized:
         if debug and finite:
             mean_field_params = spec.mean_field_params(flux, monopole_Q, particle_hole)
             mean_field_params.update({"lattice": spec.fermion_lattice(site, Lx, Ly, spinfull, bc_MPS),
@@ -2062,22 +2066,56 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
 
         RescaleMPSForGutzwiller(psi_pi_flux)
 
-        if particle_hole:
+    # the Slater state is built once, each parity is a projection of it
+    for ind_parity, (parity, parity_results_dir) in enumerate(zip(parities, results_dirs)):
+        if factorized:
             if finite:
-                gutz.abrikosov_ph(psi_pi_flux, inplace=True)
+                psi_projected = FactorizedGutzwillerProjection(C, chi_max, sector_chi_max, svd_min,
+                                                               parity_results_dir,
+                                                               **FactMaxSweepsKwargs(fact_max_sweeps))
             else:
-                iMPSAbrikosovPH(psi_pi_flux, virtual_parity)
-
+                psi_projected = FactorizedGutzwillerProjectionInfinite(C, Ly, chi_max, sector_chi_max, svd_min,
+                                                                       parity, parity_results_dir,
+                                                                       **FactMaxSweepsKwargs(fact_max_sweeps))
         else:
-            assert(finite)
-            gutz.abrikosov(psi_pi_flux, inplace=True)
+            # the projection is in place: all but the last parity project a copy, the last one the Slater state
+            if ind_parity < len(parities) - 1:
+                psi_projected = psi_pi_flux.copy()
+            else:
+                psi_projected, psi_pi_flux = psi_pi_flux, None
 
+            if particle_hole:
+                if finite:
+                    gutz.abrikosov_ph(psi_projected, inplace=True)
+                else:
+                    iMPSAbrikosovPH(psi_projected, parity)
+            else:
+                assert(finite)
+                gutz.abrikosov(psi_projected, inplace=True)
+
+        if both:
+            print(f"virtual parity {parity} projected, results in {parity_results_dir}")
+        SaveProjectedGutzwillerState(psi_projected, spec, fermion_lat, spin_site, bc_MPS, parity_results_dir,
+                                     particle_hole, factorized and not finite, jastrow_nn_zz, jastrow_chi_max,
+                                     jastrow_nn_xy, jastrow_trotter_res)
+        del psi_projected
+
+
+def SaveProjectedGutzwillerState(psi_pi_flux, spec, fermion_lat, spin_site, bc_MPS, results_dir, particle_hole,
+                                 fit_infinite_mps, jastrow_nn_zz, jastrow_chi_max, jastrow_nn_xy,
+                                 jastrow_trotter_res):
+    """
+        The part of SpinonMeanFieldGutzwillerProjection after the projection to the spin (i)MPS psi_pi_flux: the
+        optional Jastrow factor, saving psi, its lattice and its spin correlations (and their structure factors) to
+        results_dir. fit_infinite_mps: psi_pi_flux is the iMPS of the factorized fit, whose unit cell width is set here.
+    """
+    finite = (bc_MPS == "finite")
     # the spin lattice of the projected MPS: same geometry and bc as the fermion lattice, grouping its (up, down)
     # site pairs gives this ordering
     Lx, Ly = fermion_lat.Ls
     bc = fermion_lat.boundary_conditions
     spin_lat = spec.spin_lattice(spin_site, Lx, Ly, bc_MPS, bc)
-    if factorized and not finite:
+    if fit_infinite_mps:
         psi_pi_flux.unit_cell_width = spin_lat.mps_unit_cell_width   # the fit uses the MPS length
 
     if jastrow_nn_zz != 0.0 or jastrow_nn_xy != 0.0:
@@ -2141,6 +2179,8 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
     SaveSimulationOutput(results_dir, spin_corr_x, ks, spin_corr_k, fig_corr_k, fig_lat,
                          special_points_structure_factor=special_points_structure_factor, lattice=lat_for_corr,
                          spin_components_output=spin_components_output)
+    plt.close(fig_lat)
+    plt.close(fig_corr_k)
 
 
 def TryMonopoleModelHofstadter(output_dir, Lx, Ly, plot=True,

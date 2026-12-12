@@ -26,6 +26,15 @@ def optional_int(value):
         return int(value)
 
 
+def optional_parity(value):
+    """ virtual_parity: None, 0, 1 or "both" (Main.VIRTUAL_PARITY_BOTH) """
+    if value == "None":
+        return None
+    if str(value).strip().lower() == "both":
+        return "both"
+    return int(value)
+
+
 def optional_float(value):
     if value == "None":
         return None
@@ -88,7 +97,8 @@ gutzwiller_input_params = [
     ("jastrow_nn_xy", float, 0.0),
     ("jastrow_trotter_res", optional_float, None),
     ("z2_bond_sign", int, 1),
-    ("virtual_parity", optional_int, None),
+    ("virtual_parity", optional_parity, None),  # None: 1 infinite, 0 finite; both: the 0 and 1 sectors of the same
+                                                # Slater iMPS, in the _vpar_0 and _vpar_1 dirs (infinite, temfpy)
     ("helical", parse_bool, False),
     ("remove_sites", optional_str, None),  # None: the full cylinder; edges: one spin site (both fermion flavors)
                                            # removed on each open edge, the odd sector (see Main.ParseRemovedSites)

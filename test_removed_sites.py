@@ -144,7 +144,28 @@ def test_dmrg_run_and_post_process(tmp_path, monkeypatch):
     assert 0 < len(lxs) and min(lxs) >= 2 and max(lxs) <= Lx - 3  # the columns of and next to the removed sites
 
     assert np.isclose(J1J2Energies(psi, tmp_path, J2s=[J2])[0], E_per_site)
+
+    # the short analysis has the energies and the Schmidt spectrum, not the costly correlation row nor its sign FT
+    AnalyzeCaseAsJiang(psi, tmp_path, J2s=[J2], correlation_row=False)
+    assert (tmp_path / "energies_vs_J2.txt").exists() and (tmp_path / "schmidt_spectrum.pdf").exists()
+    assert not (tmp_path / "spin_corr_row_x.csv").exists() and not (tmp_path / "sign_structure_factor.pdf").exists()
+    # the full one adds them (last)
     AnalyzeCaseAsJiang(psi, tmp_path, J2s=[J2])
+    assert (tmp_path / "spin_corr_row_x.csv").exists() and (tmp_path / "sign_structure_factor.pdf").exists()
+    plt.close("all")
+
+
+def test_jiang_analysis_short_post_process(tmp_path, monkeypatch):
+    from PostProcess import PostProcessResults, JIANG_ANALYSIS_SHORT, SUPPORTED_POST_PROCESS_TYPES
+
+    assert JIANG_ANALYSIS_SHORT in SUPPORTED_POST_PROCESS_TYPES
+    monkeypatch.setattr(Main, "local", False)
+    monkeypatch.chdir(tmp_path)
+    Main.TriangularJ1J2DMRG(8, 4, "open-periodic", "finite", geometry="YC", remove_sites="edges", conserve=True,
+                            initial_state="Random", J2=0.1, chi_max=40, max_sweeps=8, ramp=False)
+    PostProcessResults(str(tmp_path), JIANG_ANALYSIS_SHORT)
+    assert (tmp_path / "energies_vs_J2.txt").exists()
+    assert not (tmp_path / "spin_corr_row_x.csv").exists()
     plt.close("all")
 
 

@@ -442,13 +442,99 @@ def PlotBondCorrelationsVsLx(results_dir, save=True):
     return fig, lxs, bond
 
 
+J1J2_BOND_KEYS = ("nearest_neighbors", "next_nearest_neighbors")  # the J1 and J2 bonds (GenerateJ1J2SpinModel)
+
+
+def _UnitCellJ1J2Bonds(lat, n_mps_columns):
+    """
+        The J1 and J2 bonds of an infinite MPS of n_mps_columns columns per unit cell, as MPS sites (i, j) of lat (a
+        block of columns of the MPS): those of lat.pairs (each bond counted once, as in GenerateJ1J2SpinModel)
+        starting in the first translate x0 .. x0 + n_mps_columns - 1 of the MPS unit cell whose bonds all end inside
+        lat. Returns (x0, {key of J1J2_BOND_KEYS: [(i, j)]}), None if lat is too short.
+    """
+    Lx, Ly = lat.Ls
+
+    def bonds(x0, key):
+        found = []
+        for u1, u2, dx in lat.pairs[key]:
+            for x in range(x0, x0 + n_mps_columns):
+                for y in range(Ly):
+                    x_j, y_j = WrapAroundCylinder(lat, x + dx[0], y + dx[1])  # crossing a helical seam shifts x
+                    if not 0 <= x_j < Lx:
+                        return None
+                    found.append((lat.lat2mps_idx([x, y, u1]), lat.lat2mps_idx([x_j, y_j, u2])))
+        return found
+
+    for x0 in range(0, Lx - n_mps_columns + 1, n_mps_columns):
+        unit_cell_bonds = {key: bonds(x0, key) for key in J1J2_BOND_KEYS}
+        if all(b is not None for b in unit_cell_bonds.values()):
+            return x0, unit_cell_bonds
+    return None
+
+
+def _UnitCellJ1J2Energies(correlation, unit_cell_bonds, n_sites, Delz=1.0):
+    """ (E_J1, E_J2) per site: the sum of 2 <SxSx> + Delz <SzSz> over the bonds of each key of unit_cell_bonds
+        (_UnitCellJ1J2Bonds) / n_sites, correlation(i, j) = (<SxSx>, <SzSz>) """
+    def bond_energy(i, j):
+        xx, zz = correlation(i, j)
+        return 2 * xx + Delz * zz
+    return tuple(sum(bond_energy(i, j) for i, j in unit_cell_bonds[key]) / n_sites for key in J1J2_BOND_KEYS)
+
+
+def _InfiniteMPSJ1J2Energies(psi, results_dir, Delz=1.0):
+    """
+        (E_J1, E_J2) per site of the infinite MPS psi from the <S_i.S_j> on the J1 (J2) bonds of one unit cell (the
+        correlations are periodic with it): read from the saved correlations (CORR_FILES on the sites of
+        lattice.pkl) when their block covers the bonds of a unit cell (instantly), else computed from psi (only the
+        unit cell sites with their bond partners, on enough columns of lattice.pkl). Replaces the MPO expectation
+        value of an infinite MPS (calculateGutzwillerEnergiesJ1J2), the dominant eigenvector of the MPO transfer
+        matrix, whose chi^2 x (MPO bond dimension) environments ran out of memory at large chi; computing the bond
+        correlations from psi takes about as long, with chi^2 environments.
+    """
+    from WaveFunctionProperties import CalculateSpinSpinCorrelations
+
+    results_dir = Path(results_dir)
+    lat_pkl = LoadLattice(results_dir)
+    n_mps_columns, remainder = divmod(psi.L, lat_pkl.N_sites_per_ring)
+    assert remainder == 0, f"MPS length {psi.L} is not whole columns of {lat_pkl.N_sites_per_ring} sites"
+
+    if all((results_dir / fname).exists() for fname in CORR_FILES.values()):
+        C_xx, C_zz = (np.loadtxt(results_dir / CORR_FILES[comp]) for comp in ("xx", "zz"))
+        found = (_UnitCellJ1J2Bonds(lat_pkl, n_mps_columns)
+                 if C_xx.shape == C_zz.shape == (lat_pkl.N_sites, lat_pkl.N_sites) else None)
+        if found is not None:
+            x0, unit_cell_bonds = found
+            print(f"J1-J2 energies from the saved correlations ({list(CORR_FILES.values())}), on the bonds of "
+                  f"columns {x0}..{x0 + n_mps_columns - 1} of {lat_pkl.Ls[0]}")
+            return _UnitCellJ1J2Energies(lambda i, j: (C_xx[i, j], C_zz[i, j]), unit_cell_bonds, psi.L, Delz)
+
+    n_columns = n_mps_columns
+    while (found := _UnitCellJ1J2Bonds(_ColumnsLattice(lat_pkl, n_columns), n_mps_columns)) is None:
+        n_columns += n_mps_columns
+    x0, unit_cell_bonds = found
+    print(f"J1-J2 energies from the correlations of psi on the bonds of columns {x0}..{x0 + n_mps_columns - 1} of "
+          f"{n_columns}")
+    # only the correlations of the unit cell sites with their bond partners
+    sites1 = np.unique([i for bonds in unit_cell_bonds.values() for i, _ in bonds])
+    sites2 = np.unique([j for bonds in unit_cell_bonds.values() for _, j in bonds])
+    row, column = {i: n for n, i in enumerate(sites1)}, {j: n for n, j in enumerate(sites2)}
+    C = {comp: np.real_if_close(CalculateSpinSpinCorrelations(psi, sites1=sites1, sites2=sites2, component=comp),
+                                tol=1e6) for comp in ("xx", "longitudinal")}
+    return _UnitCellJ1J2Energies(lambda i, j: (C["xx"][row[i], column[j]], C["longitudinal"][row[i], column[j]]),
+                                 unit_cell_bonds, psi.L, Delz)
+
+
 def J1J2Energies(psi, results_dir, J2s=JIANG_J2S, Delz=1.0):
     """
-        Energy per site of the MPS psi (Gutzwiller or DMRG) of results_dir w.r.t. the J1-J2 model
-        (calculateGutzwillerEnergiesJ1J2), for each J2, on the lattice of psi: the columns of psi of the lattice of
-        lattice.pkl (its geometry, helical shift, bc and bc_MPS).
+        Energy per site of the MPS psi (Gutzwiller or DMRG) of results_dir w.r.t. the J1-J2 model, for each J2. For an
+        infinite MPS, from the bond correlations of one unit cell (_InfiniteMPSJ1J2Energies); for a finite one, from
+        the MPO (calculateGutzwillerEnergiesJ1J2) on the lattice of psi: lattice.pkl with removed sites, else the
+        columns of psi of the lattice of lattice.pkl (its geometry, helical shift, bc and bc_MPS).
     """
     lat_pkl = LoadLattice(results_dir)
+    if not psi.finite:
+        E_J1, E_J2 = _InfiniteMPSJ1J2Energies(psi, results_dir, Delz)
+        return np.real(np.array([E_J1 + J2 * E_J2 for J2 in np.atleast_1d(J2s)]))
     if HasRemovedSites(lat_pkl):  # a finite DMRG run: lattice.pkl is the lattice of the MPS
         lat = lat_pkl
     else:
@@ -521,19 +607,17 @@ def PlotSchmidtSpectrum(psi, results_dir, bonds=None, xi_max=20.0, save=True):
     return fig
 
 
-def AnalyzeCaseAsJiang(psi, results_dir, J2s=JIANG_J2S, n_columns=None):
+def AnalyzeCaseAsJiang(psi, results_dir, J2s=JIANG_J2S, n_columns=None, correlation_row=True):
     """
         The per-case analysis of Jiang et al. of the MPS psi of results_dir, figures and files saved in results_dir:
-          - the correlations with a reference site on n_columns columns (CalculateCorrelationRow) and their sign
-            Fourier transform (Fig. 5)
           - the nearest neighbor correlations, and by bond type vs. l_x (Fig. 1), if the spin_components post-process
             files are in results_dir
           - the energies vs. J2 w.r.t. the J1-J2 model (ENERGIES_FILE)
           - the Schmidt spectrum
+          - last, the costly part, unless correlation_row is False: the correlations with a reference site on
+            n_columns columns (CalculateCorrelationRow) and their sign Fourier transform (Fig. 5)
     """
     results_dir = Path(results_dir)
-    CalculateCorrelationRow(psi, results_dir, n_columns)
-    PlotSignStructureFactor(results_dir)
     if all((results_dir / fname).exists() for fname in CORR_FILES.values()):
         PlotNearestNeighborCorrelations(results_dir)
         PlotBondCorrelationsVsLx(results_dir)
@@ -544,4 +628,9 @@ def AnalyzeCaseAsJiang(psi, results_dir, J2s=JIANG_J2S, n_columns=None):
     SaveEnergiesVsJ2(results_dir, J2s, energies)
     PlotEnergiesVsJ2(results_dir, J2s, energies)
     PlotSchmidtSpectrum(psi, results_dir)
+    if correlation_row:  # the costly part (a row of correlations on n_columns columns), after everything else is saved
+        CalculateCorrelationRow(psi, results_dir, n_columns)
+        PlotSignStructureFactor(results_dir)
+    else:
+        print(f"skipping the correlation row ({CORR_ROW_FILE}) and the sign structure factor")
     plt.close("all")

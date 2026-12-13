@@ -13,6 +13,7 @@ MAGZ = "magz"
 SPIN_COMPONENTS_STRUCTURE_FACTOR = "spin_components_structure_factor"
 DIMER_CORRELATIONS = "dimer_correlations"
 JIANG_ANALYSIS = "jiang_analysis"
+JIANG_ANALYSIS_SHORT = "jiang_analysis_short"  # jiang_analysis without the costly correlation row (and sign structure factor)
 KAGOME_GUTZWILLER_ENERGY = "kagome_gutzwiller_energy"
 TRIANGULAR_GUTZWILLER_ENERGY = "triangular_gutzwiller_energy"
 SITE_ENERGIES = "site_energies"  # of the DMRG ground states (the Gutzwiller states: the *_gutzwiller_energy types)
@@ -20,7 +21,7 @@ VIRTUAL_PARITY_DIR_NAMES = "virtual_parity_dir_names"  # results_dir is the pare
 DEFAULT_TAGS_DIR_NAMES = "default_tags_dir_names"  # results_dir is the parent dir of the cases
 SUPPORTED_POST_PROCESS_TYPES = {ENTANGLEMENT_ENTROPY, SPECIAL_POINTS_STRUCTURE_FACTOR, MAGZ,
                                 SPIN_COMPONENTS_STRUCTURE_FACTOR, DIMER_CORRELATIONS, JIANG_ANALYSIS,
-                                KAGOME_GUTZWILLER_ENERGY, TRIANGULAR_GUTZWILLER_ENERGY, SITE_ENERGIES,
+                                JIANG_ANALYSIS_SHORT, KAGOME_GUTZWILLER_ENERGY, TRIANGULAR_GUTZWILLER_ENERGY, SITE_ENERGIES,
                                 VIRTUAL_PARITY_DIR_NAMES, DEFAULT_TAGS_DIR_NAMES}
 # run once on the parent dir of the cases (one condor job), not per case
 PARENT_DIR_POST_PROCESS_TYPES = {VIRTUAL_PARITY_DIR_NAMES, DEFAULT_TAGS_DIR_NAMES}
@@ -237,19 +238,20 @@ def CalculateDimerCorrelations(results_dir, psi_filename="psi_gs.pkl"):
     np.savetxt(_result_file_path(results_dir, DIMER_CORR_FILE, assert_exist=False), dimer_corr)
 
 
-def CalculateJiangAnalysis(results_dir, psi_filename=None, n_columns=None):
+def CalculateJiangAnalysis(results_dir, psi_filename=None, n_columns=None, correlation_row=True):
     """
     The per-case analysis of Jiang et al., PRL 137, 056703 (2026) of results_dir (JiangAnalysis.AnalyzeCaseAsJiang):
-    the correlations with a reference site on n_columns columns (default 4 Ly) and their sign Fourier transform, the
-    nearest neighbor correlations (if the spin_components_structure_factor post-process ran), the J1-J2 energies vs
-    J2 (energies_vs_J2.txt) and the Schmidt spectrum. psi_filename defaults to the DMRG or Gutzwiller MPS
+    the nearest neighbor correlations (if the spin_components_structure_factor post-process ran), the J1-J2 energies
+    vs J2 (energies_vs_J2.txt), the Schmidt spectrum and, last, the correlations with a reference site on n_columns
+    columns (default 4 Ly) and their sign Fourier transform. With correlation_row=False (the jiang_analysis_short
+    post-process) the last, costly part is skipped. psi_filename defaults to the DMRG or Gutzwiller MPS
     (ResultsIO.FindPsi).
     """
     from JiangAnalysis import AnalyzeCaseAsJiang
 
     print(results_dir)
     psi = LoadPsi(results_dir, psi_filename)
-    AnalyzeCaseAsJiang(psi, results_dir, n_columns=n_columns)
+    AnalyzeCaseAsJiang(psi, results_dir, n_columns=n_columns, correlation_row=correlation_row)
 
 
 def _find_J2_file(results_dir, J2_file=J2_FILE):
@@ -639,7 +641,8 @@ def CollectPostProcessResults(parent_dir, post_process_type, output_path=None):
       entanglement_entropy:             EE_central_bond.txt  (bond bond_dimension entanglement_entropy energy)
       special_points_structure_factor:  special_points_structure_factor.txt
       spin_components_structure_factor: special_points_structure_factor_components.txt
-      jiang_analysis:                   energies_vs_J2.txt  (dir_index J2 energy_per_site)
+      jiang_analysis, jiang_analysis_short:
+                                        energies_vs_J2.txt  (dir_index J2 energy_per_site)
       kagome_gutzwiller_energy:         kagome_energies_vs_J2_collected.txt
                                         (dir_index J2 energy_per_site bulk_energy_per_site)
       triangular_gutzwiller_energy:     triangular_energies_vs_J2_collected.txt
@@ -651,7 +654,7 @@ def CollectPostProcessResults(parent_dir, post_process_type, output_path=None):
     """
     if post_process_type == ENTANGLEMENT_ENTROPY:
         case_filename, default_output = EE_FILE, "EE_central_bond.txt"
-    elif post_process_type == JIANG_ANALYSIS:
+    elif post_process_type in (JIANG_ANALYSIS, JIANG_ANALYSIS_SHORT):
         case_filename, default_output = JIANG_ENERGIES_FILE, "energies_vs_J2.txt"
     elif post_process_type == KAGOME_GUTZWILLER_ENERGY:
         case_filename, default_output = KAGOME_ENERGIES_FILE, KAGOME_ENERGIES_COLLECTED_FILE
@@ -681,7 +684,7 @@ def CollectPostProcessResults(parent_dir, post_process_type, output_path=None):
             rows.append(data[0])
             header = "bond bond_dimension entanglement_entropy energy"
             continue
-        if post_process_type == JIANG_ANALYSIS:
+        if post_process_type in (JIANG_ANALYSIS, JIANG_ANALYSIS_SHORT):
             rows.extend(np.concatenate([[ind_dir], row]) for row in data)
             header = "dir_index J2 energy_per_site"
             continue
@@ -724,6 +727,8 @@ def PostProcessResults(results_dir, post_process_type):
         CalculateDimerCorrelations(results_dir)
     elif post_process_type == JIANG_ANALYSIS:
         CalculateJiangAnalysis(results_dir)
+    elif post_process_type == JIANG_ANALYSIS_SHORT:
+        CalculateJiangAnalysis(results_dir, correlation_row=False)
     elif post_process_type == KAGOME_GUTZWILLER_ENERGY:
         CalculateKagomeGutzwillerEnergy(results_dir)
     elif post_process_type == TRIANGULAR_GUTZWILLER_ENERGY:

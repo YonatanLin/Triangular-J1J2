@@ -41,7 +41,9 @@ def AddTriangularCaseDirsToCondorCases(main_results_dir, condor_cases_file="cond
             for params_dir in sorted(geometry_dir.iterdir()):
                 if not params_dir.is_dir():
                     continue
-                if only is not None and not any(s in f"{geometry_dir.name}/{params_dir.name}" for s in only):
+                case_folder = str(params_dir).replace("\\", "/") + "/"
+                # the selection may be given with or without leading / trailing slashes (e.g. a tab-completed dir)
+                if only is not None and not any(s.replace("\\", "/").strip("/") in case_folder for s in only):
                     continue
                 params_match = params_re.match(params_dir.name)
                 #print(params_match)
@@ -63,7 +65,6 @@ def AddTriangularCaseDirsToCondorCases(main_results_dir, condor_cases_file="cond
                 if "cont" in _initial_state:
                     continue
 
-                case_folder = str(params_dir).replace("\\", "/") + "/"
                 cont_folder = str(case_folder).replace(_initial_state, f"cont_{_initial_state}")
                 if chi_input is not None:
                     #print(f"replacing {chi} with ")
@@ -104,6 +105,10 @@ def AddTriangularCaseDirsToCondorCases(main_results_dir, condor_cases_file="cond
                 n_cases += 1
                 print(f"{case_folder} -> {cont_folder} (mixer {mixer})")
     print(f"wrote {n_cases} continuation cases to {condor_cases_file}")
+    if n_cases == 0:
+        print(f"no case matched: the case directories must be <Lx_..._Ly_..._bc_.._YC|XC>/<..._init_..._maxsweeps_...> "
+              f"directly under {main_results_dir}, not continuations already (cont_ in the initial state)"
+              + (f", and contain one of {only}" if only is not None else ""))
 
 
 if __name__ == "__main__":

@@ -924,9 +924,12 @@ def CalculateDimerDimerCorrelations(psi, lat, sites1=None, sites2=None, inf_mps_
     sites = np.unique(np.concatenate([sites1, sites2]))
     bonds_by_site = _nearest_neighbor_dimer_bonds_by_site(psi, lat, sites, pair_key)
     dimer_corr = np.zeros((len(sites1), len(sites2)), dtype=complex)
+    # with the same sites on both axes, only i <= j is computed: D_i is Hermitian, so <D_j D_i> = conj(<D_i D_j>)
+    # (not <D_i D_j>: D_i and D_j do not commute when they share a site, so this differs for complex states)
+    same_sites = np.array_equal(sites1, sites2)
     for ind1, site1 in enumerate(sites1):
         for ind2, site2 in enumerate(sites2):
-            if ind2 < ind1: # only consider unique pairs without reagrding order
+            if same_sites and ind2 < ind1:
                 continue
             corr = 0.0
             print(f"Calculating avg. dimer corr. for (i,j)={(ind1, ind2)}")
@@ -936,7 +939,8 @@ def CalculateDimerDimerCorrelations(psi, lat, sites1=None, sites2=None, inf_mps_
                         for strength2, term2 in _spin_dot_component_terms(*bond2):
                             corr += strength1 * strength2 * (psi.expectation_value_term(term1 + term2))
             dimer_corr[ind1, ind2] = corr
-            dimer_corr[ind2, ind1] = corr #symmetrize
+            if same_sites and ind2 != ind1:
+                dimer_corr[ind2, ind1] = np.conj(corr)
 
     if np.max(np.abs(np.imag(dimer_corr))) < 1e-13:
         return np.real(dimer_corr)

@@ -118,6 +118,58 @@ def TestDimerDimerCorrelations():
     print("success")
 
 
+def TestDimerDimerCorrelationsExact(tol=1e-12):
+    """
+        CalculateDimerDimerCorrelations against the state vector of a random complex MPS on 3 x 3 YC clusters (open and
+        periodic y): the transverse terms and their operator order, the full matrix (<D_j D_i> = conj(<D_i D_j>), not
+        <D_i D_j>: D_i and D_j do not commute when they share a site), and different sites1 and sites2. The bonds of the
+        open cluster are checked against the pairs at distance 1.
+    """
+    import scipy.sparse as sp
+    from functools import reduce
+    from tenpy.algorithms.tebd import RandomUnitaryEvolution
+
+    site = SpinHalfSite(conserve=None)
+    for bc in (("open", "open"), ("open", "periodic")):
+        lat = BuildTriangularLattice(3, 3, site, "finite", bc=bc, geometry="YC")
+        L = lat.N_sites
+        np.random.seed(1)
+        psi = MPS.from_product_state(lat.mps_sites(), ["up", "down"] * (L // 2) + ["up"] * (L % 2), bc="finite",
+                                     unit_cell_width=lat.mps_unit_cell_width, dtype=np.complex128)
+        RandomUnitaryEvolution(psi, dict(N_steps=4, trunc_params={"chi_max": 16})).run()
+        psi.canonical_form()
+
+        theta = psi.get_theta(0, L)
+        theta.itranspose(["vL"] + [f"p{i}" for i in range(L)] + ["vR"])
+        v = theta.to_ndarray().ravel()
+
+        sites = np.arange(L)
+        bonds = _nearest_neighbor_dimer_bonds_by_site(psi, lat, sites)
+        if bc == ("open", "open"):
+            pos = np.array([lat.position(lat.mps2lat_idx(i)) for i in sites])
+            for i in sites:
+                expected_bonds = sorted((min(i, j), max(i, j)) for j in sites
+                                        if abs(np.linalg.norm(pos[i] - pos[j]) - 1) < 1e-10)
+                assert sorted((min(b), max(b)) for b in bonds[i]) == expected_bonds, f"wrong bonds of site {i}"
+
+        def op(name, i):
+            o = sp.csr_matrix(site.get_op(name).to_ndarray())
+            return reduce(lambda a, b: sp.kron(a, b, format="csr"),
+                          [o if k == i else sp.identity(2, format="csr") for k in range(L)])
+
+        S = {(name, i): op(name, i) for name in ("Sx", "Sy", "Sz") for i in sites}
+        D = {i: sum(S[(name, a)] @ S[(name, b)] for a, b in bonds[i] for name in ("Sx", "Sy", "Sz")) for i in sites}
+        Dv = {i: D[i] @ v for i in sites}
+        exact = lambda s1, s2: np.array([[np.vdot(Dv[i], Dv[j]) for j in s2] for i in s1])  # D Hermitian
+
+        assert np.max(np.abs(exact(sites, sites).imag)) > 1e-3, "the test state should give complex correlations"
+        for s1, s2 in ((sites, sites), ([0, 1, 2], [5]), ([5], [0, 1, 2]), ([3, 7], [1, 8]), ([4, 2], [4, 2])):
+            corr = CalculateDimerDimerCorrelations(psi, lat, sites1=s1, sites2=s2)
+            err = np.max(np.abs(corr - exact(s1, s2)))
+            assert err < tol, f"bc={bc}, sites1={list(s1)}, sites2={list(s2)}: max deviation {err:.2e}"
+    print("TestDimerDimerCorrelationsExact finished successfully")
+
+
 def TestCorrelationsWithNontrivialUnitCell(Lx, Ly, state="120", geometry="YC"):
     site = SpinHalfSite(conserve=None)
 

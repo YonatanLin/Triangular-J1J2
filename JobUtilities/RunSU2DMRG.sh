@@ -5,9 +5,13 @@
 # iters: the maximum sweeps of every D, or one per D separated by "-", e.g. 6-4-2
 # svd_min: the Schmidt value cutoff, or None (the default of run_su2_dmrg.jl)
 # init: psi.jld2 of an earlier run, or None (random initial state)
-# cpus: the julia and BLAS threads (MKL), and cpus / 2 threads of the garbage collector (its mark phase), the fastest
-# setting of BenchmarkSU2Threads.sh (YC6x24, D = 2000, 16 cpus: one sweep 2338 s, against 3441 s with 1 GC thread and
-# 6776 s with OpenBLAS)
+# cpus: the job's cpus, request_cpus; in a condor job its RequestCpus (the job ad) replaces the argument, so that a
+# request changed with condor_qedit is the one used. JULIA_THREADS julia threads (default 4) and BLAS_THREADS MKL threads
+# each (default cpus / JULIA_THREADS): every julia thread in a BLAS call runs its own MKL threads, so their product is
+# kept <= cpus, or the job uses more cpus than it requested and condor holds it ("CPU usage exceeded request_cpus",
+# YC8 infinite D = 15000: 16 julia x 16 MKL threads used ~33 cpus, 3/4 of it system time). cpus / 2 threads of the
+# garbage collector (its mark phase, while the julia threads are stopped): BenchmarkSU2Threads.sh (YC6x24, D = 2000,
+# 16 cpus, 1 julia thread x 16 MKL threads: one sweep 2338 s, against 3441 s with 1 GC thread and 6776 s with OpenBLAS)
 # mem_MB: the memory request of the job; 90% of it is julia's heap size hint (the garbage collector works harder near it)
 # A job that is restarted (e.g. after a memory hold) continues from the checkpoint in out_dir, see run_su2_dmrg.jl.
 #
@@ -49,11 +53,23 @@ init_opt=()
 svd_min_opt=()
 [ "$svd_min" != "None" ] && svd_min_opt=(--svd_min "$svd_min")
 
-echo "host: $(hostname), cpus: $cpus, memory: $mem_MB MB, code: $code_dir, julia: $(command -v "$JULIA"), python: $PYTHON"
+# the cpus of the job ad (RequestCpus), when there is one, in place of the argument
+job_cpus=$(sed -n 's/^RequestCpus = \([0-9][0-9]*\)$/\1/p' "${_CONDOR_JOB_AD:-/dev/null}" 2>/dev/null)
+if [ -n "$job_cpus" ] && [ "$job_cpus" != "$cpus" ]; then
+    echo "cpus: $job_cpus of the job ad (RequestCpus), in place of the argument $cpus"
+    cpus=$job_cpus
+fi
+julia_threads=${JULIA_THREADS:-4}
+(( julia_threads > cpus )) && julia_threads=$cpus
+blas_threads=${BLAS_THREADS:-$(( cpus / julia_threads ))}
+(( blas_threads < 1 )) && blas_threads=1
 gc_threads=$(( cpus / 2 > 0 ? cpus / 2 : 1 ))
-"$JULIA" --project="$code_dir/SU2DMRG/cluster_env" -t "$cpus" --gcthreads="$gc_threads" \
+echo "host: $(hostname), cpus: $cpus (julia threads $julia_threads x MKL threads $blas_threads, GC threads $gc_threads)," \
+     "memory: $mem_MB MB, code: $code_dir, julia: $(command -v "$JULIA"), python: $PYTHON"
+(( julia_threads * blas_threads > cpus )) && echo "warning: julia x MKL threads $((julia_threads * blas_threads)) > cpus $cpus"
+"$JULIA" --project="$code_dir/SU2DMRG/cluster_env" -t "$julia_threads" --gcthreads="$gc_threads" \
     --heap-size-hint="$((mem_MB * 9 / 10))M" "$code_dir/SU2DMRG/run_su2_dmrg.jl" \
     "$geometry" "$J2" "$out_dir" --D "$D_list" --iters "$iters" "${svd_min_opt[@]}" --sector "$sector" \
-    --blas_threads "$cpus" "${init_opt[@]}"
+    --blas_threads "$blas_threads" "${init_opt[@]}"
 
 "$PYTHON" "$code_dir/SU2DMRG/correlations_output.py" "$out_dir"

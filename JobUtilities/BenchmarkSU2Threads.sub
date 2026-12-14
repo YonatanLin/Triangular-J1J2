@@ -3,15 +3,18 @@
 # results.json, plus a margin), then: mkdir -p <out_dir>; condor_submit BenchmarkSU2Threads.sub
 # The summary is at the end of <out_dir>/benchmark.out; each setting's output in <out_dir>/<setting>/run.out.
 executable = /srv01/technion/yonlin/scripts/Triangular-J1J2/JobUtilities/BenchmarkSU2Threads.sh
-cpus = 16
-mem_MB = 20000
+# The state: YC8 infinite (Lx = 2), J2 = 1.0, D = 8000, converged (IDMRG2 sweeps of ~53 min with 16 julia x 16 MKL
+# threads, max RSS 74402 MB), the initial state of the YC8 J2 = 0.125 D = 15000 runs. The first benchmark (2026-12-06)
+# was YC6x24 finite, J2 = 0.125, D = 2000, 16 cpus, mem_MB 20000, psi = $(root_dir)/SU2ThreadBenchmark/psi_J2_0.125_D_2000.jld2
+cpus = 30
+mem_MB = 90000
 root_dir = /storage/ph_keselman/yonlin/TriangularJ1J2
-case_dir = $(root_dir)/SU2Triangular_11_29/Lx_24_Ly_6_bc_op_YC/SU2_finite_J2_0.125_D_10000_iters_4
-psi = $(root_dir)/SU2ThreadBenchmark/psi_J2_0.125_D_2000.jld2
+case_dir = $(root_dir)/SU2Triangular_12_7/Lx_2_Ly_8_bc_pp_YC/SU2_infinite_J2_1.0_sector_0_D_8000_iters_5_logged
+psi = $(case_dir)/psi.jld2
 geometry = $(case_dir)/geometry.json
-J2 = 0.125
-D = 2000
-out_dir = $(root_dir)/SU2ThreadBenchmark/J2_$(J2)_D_$(D)
+J2 = 1.0
+D = 8000
+out_dir = $(root_dir)/SU2ThreadBenchmark/YC8_infinite_J2_$(J2)_D_$(D)_cpus_$(cpus)
 arguments = $(psi) $(geometry) $(J2) $(D) $(cpus) $(mem_MB) $(out_dir)
 
 log = $(out_dir)/benchmark.log

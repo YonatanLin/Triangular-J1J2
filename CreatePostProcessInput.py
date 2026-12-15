@@ -1,7 +1,8 @@
 import sys
 from pathlib import Path
 
-from PostProcess import SUPPORTED_POST_PROCESS_TYPES, PARENT_DIR_POST_PROCESS_TYPES
+from PostProcess import (IsSupportedPostProcessType, SUPPORTED_POST_PROCESS_TYPES, PARENT_DIR_POST_PROCESS_TYPES,
+                         SPIN_CORRELATIONS_LX)
 
 
 def WritePostProcessCondorCases(parent_dir, post_process_type, condor_cases_filename="postprocess_condor_cases.txt"):
@@ -12,10 +13,10 @@ def WritePostProcessCondorCases(parent_dir, post_process_type, condor_cases_file
     parent_dir/<case>/ with parent_dir exactly as given, so give it relative to the cluster root (SendJobsPostProcess.sub
     uses root_dir/results_dir).
     """
-    if post_process_type not in SUPPORTED_POST_PROCESS_TYPES:
+    if not IsSupportedPostProcessType(post_process_type):
         raise ValueError(
             f"Unsupported post process type: {post_process_type}. "
-            f"Supported types: {sorted(SUPPORTED_POST_PROCESS_TYPES)}")
+            f"Supported types: {sorted(SUPPORTED_POST_PROCESS_TYPES)}, {SPIN_CORRELATIONS_LX}_<Lx>")
     parent_dir_str = str(parent_dir).replace("\\", "/").rstrip("/")
     if post_process_type in PARENT_DIR_POST_PROCESS_TYPES:  # a single job, over the case dirs of parent_dir
         results_dirs = [f"{parent_dir_str}/"]

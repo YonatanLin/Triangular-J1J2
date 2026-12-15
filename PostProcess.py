@@ -23,6 +23,10 @@ SUPPORTED_POST_PROCESS_TYPES = {ENTANGLEMENT_ENTROPY, SPECIAL_POINTS_STRUCTURE_F
                                 SPIN_COMPONENTS_STRUCTURE_FACTOR, DIMER_CORRELATIONS, JIANG_ANALYSIS,
                                 JIANG_ANALYSIS_SHORT, KAGOME_GUTZWILLER_ENERGY, TRIANGULAR_GUTZWILLER_ENERGY, SITE_ENERGIES,
                                 VIRTUAL_PARITY_DIR_NAMES, DEFAULT_TAGS_DIR_NAMES}
+# spin_correlations_Lx_<Lx>: the correlation output of the DMRG / Gutzwiller run (Main.J1J2CorrelationsOutput) of an
+# iMPS on a window of Lx columns, in the subdir spin_correlations_Lx_<Lx> of the case dir (CalculateSpinCorrelationsLx)
+SPIN_CORRELATIONS_LX = "spin_correlations_Lx"
+SPIN_CORRELATIONS_LX_TYPE = re.compile(rf"{SPIN_CORRELATIONS_LX}_(\d+)")
 # run once on the parent dir of the cases (one condor job), not per case
 PARENT_DIR_POST_PROCESS_TYPES = {VIRTUAL_PARITY_DIR_NAMES, DEFAULT_TAGS_DIR_NAMES}
 
@@ -54,6 +58,12 @@ TRIANGULAR_GUTZWILLER_CASE_NAME = re.compile(r"(?:(?:Dirac|Z2)_)?(finite|infinit
                                              r"flux_[-+0-9.e]+_(YC|XC|YC(\d+)-1)(?:_gsindex_\d+)?(?:_|$)")
 KAGOME_GUTZWILLER_CASE_NAME = re.compile(r"Kagome_(finite|infinite)_Lx_\d+_Ly_(\d+)_chi_\d+_flux_[-+0-9.e]+"
                                          r"(?:_gsindex_\d+)?(?:_|$)")
+
+
+def IsSupportedPostProcessType(post_process_type):
+    """post_process_type is one of SUPPORTED_POST_PROCESS_TYPES or spin_correlations_Lx_<Lx>."""
+    return (post_process_type in SUPPORTED_POST_PROCESS_TYPES
+            or SPIN_CORRELATIONS_LX_TYPE.fullmatch(post_process_type) is not None)
 
 
 def _normalize_results_dir(results_dir):
@@ -416,6 +426,65 @@ def _dmrg_mps_lattice(psi, results_dir):
     return LatticeOfMPSByRings(psi, lambda Lx: _ColumnsLattice(lat_pkl, Lx, site), Ly)
 
 
+def _mps_lattice(psi, results_dir):
+    """The lattice of the MPS psi of a DMRG or Gutzwiller case dir: its MPS_LATTICE_FILE (saved by the Gutzwiller runs)
+    if there is one, else rebuilt from lattice.pkl (_dmrg_mps_lattice)."""
+    if FindPkl(results_dir, MPS_LATTICE_FILE) is not None:
+        lat = LoadLattice(results_dir, MPS_LATTICE_FILE)
+        assert lat.N_sites == psi.L, f"{MPS_LATTICE_FILE} has {lat.N_sites} sites, the MPS {psi.L}"
+        return lat
+    return _dmrg_mps_lattice(psi, results_dir)
+
+
+def CalculateSpinCorrelationsLx(results_dir, Lx, psi_filename=None):
+    """
+    The spin correlation output of the DMRG / Gutzwiller runs (Main.J1J2CorrelationsOutput: spin_corr_x.csv and its
+    components, the structure factors, special points, vs distance, lattice.pkl and the figures, the structure factor
+    drawn as Voronoi cells) of the iMPS of results_dir on a window of Lx columns, Lx a multiple of the columns of the
+    iMPS unit cell, saved in results_dir/spin_correlations_Lx_<Lx>/. The correlations use the translation invariance
+    of the iMPS by its unit cell (WaveFunctionProperties.CalculateInfiniteMPSSpinCorrelationComponents). psi_filename
+    defaults to the DMRG or Gutzwiller MPS (ResultsIO.FindPsi).
+    """
+    import matplotlib.pyplot as plt
+    from tenpy.models.lattice import Kagome
+    from tenpy.networks.site import SpinHalfSite
+    from Main import BuildKagomeLattice, J1J2CorrelationsOutput, KagomeDMRGSpec, PlotLattice, TriangularDMRGSpec
+    from JiangAnalysis import _ColumnsLattice, _LatticeGeometry
+    from WaveFunctionProperties import CalculateInfiniteMPSSpinCorrelationComponents
+
+    print(results_dir)
+    psi = LoadPsi(results_dir, psi_filename)
+    assert psi.bc == "infinite", f"spin correlations on Lx columns are for an iMPS, {results_dir} has a finite MPS"
+    mps_lat = _mps_lattice(psi, results_dir)
+    Lx_unitcell, Ly = mps_lat.Ls
+    assert Lx % Lx_unitcell == 0, f"Lx = {Lx} is not a multiple of the {Lx_unitcell} columns of the iMPS unit cell"
+
+    lat_pkl = LoadLattice(results_dir)
+    site = SpinHalfSite(conserve=psi.sites[0].conserve)
+    if isinstance(lat_pkl, Kagome):
+        bc = tuple("open" if is_open else "periodic" for is_open in lat_pkl.bc)
+        lat_corr = BuildKagomeLattice(Lx, Ly, site, "infinite", bc=bc)
+        spec = KagomeDMRGSpec()
+    else:
+        lat_corr = _ColumnsLattice(lat_pkl, Lx, site)  # checks the positions against lattice.pkl
+        spec = TriangularDMRGSpec(_LatticeGeometry(lat_pkl))
+    assert np.allclose([lat_corr.position(lat_corr.mps2lat_idx(i)) for i in range(psi.L)],
+                       [mps_lat.position(mps_lat.mps2lat_idx(i)) for i in range(psi.L)]), \
+        "the first sites of the Lx columns lattice are not those of the MPS"
+    spec.structure_factor_plot_mode = "voronoi"
+
+    out_dir = _normalize_results_dir(results_dir) / f"{SPIN_CORRELATIONS_LX}_{Lx}"
+    out_dir.mkdir(exist_ok=True)
+    print(f"spin correlations of the iMPS (unit cell {psi.L} sites, {Lx_unitcell} columns) on {Lx} columns "
+          f"({lat_corr.N_sites} sites), saved in {out_dir}")
+    corrs = CalculateInfiniteMPSSpinCorrelationComponents(psi, lat_corr.N_sites)
+
+    fig_lat, ax_lat = plt.subplots(figsize=(6, 5))
+    PlotLattice(lat_corr, ax_lat)
+    J1J2CorrelationsOutput(spec, mps_lat, lat_corr, corrs, fig_lat, _with_trailing_slash(out_dir))
+    plt.close("all")
+
+
 def CalculateSiteEnergies(results_dir, psi_filename="psi_gs.pkl"):
     """
     The energy of each site of the DMRG ground state of the J1J2 DMRG case dir results_dir w.r.t. its J1J2 model
@@ -739,8 +808,10 @@ def PostProcessResults(results_dir, post_process_type):
         AddVirtualParityToDirNames(results_dir)
     elif post_process_type == DEFAULT_TAGS_DIR_NAMES:
         DropDefaultTagsFromDirNames(results_dir)
+    elif SPIN_CORRELATIONS_LX_TYPE.fullmatch(post_process_type):
+        CalculateSpinCorrelationsLx(results_dir, int(SPIN_CORRELATIONS_LX_TYPE.fullmatch(post_process_type).group(1)))
     else:
         raise ValueError(
             f"Unsupported post process type: {post_process_type}. "
-            f"Supported types: {sorted(SUPPORTED_POST_PROCESS_TYPES)}"
+            f"Supported types: {sorted(SUPPORTED_POST_PROCESS_TYPES)}, {SPIN_CORRELATIONS_LX}_<Lx>"
         )

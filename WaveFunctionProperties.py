@@ -988,13 +988,55 @@ def CalculateSpinSpinCorrelationComponents(psi, lat, sites1=None, sites2=None):
     expectation value once.
 
     For an infinite MPS the default sites are the first lat.N_sites MPS sites, i.e. the lattice the structure
-    factor is later evaluated on; for a finite MPS all sites are used."""
+    factor is later evaluated on; for a finite MPS all sites are used. For an infinite MPS on whole unit cells the
+    default sites use the unit cell translation invariance (CalculateInfiniteMPSSpinCorrelationComponents, same
+    result); pass sites1 = sites2 = np.arange(lat.N_sites) for the brute force calculation of all pairs."""
     if psi.bc == "infinite" and sites1 is None and sites2 is None:
+        if lat.N_sites % psi.L == 0:
+            return CalculateInfiniteMPSSpinCorrelationComponents(psi, lat.N_sites)
         sites1 = sites2 = np.arange(0, lat.N_sites)
     pm_corr = psi.correlation_function("Sp", "Sm", sites1=sites1, sites2=sites2)
     mp_corr = psi.correlation_function("Sm", "Sp", sites1=sites1, sites2=sites2)
     zz_corr = psi.correlation_function("Sz", "Sz", sites1=sites1, sites2=sites2)
     transverse = 0.5 * (pm_corr + mp_corr)
+    return {"total": transverse + zz_corr, "transverse": transverse, "xx": 0.5 * transverse,
+            "longitudinal": zz_corr}
+
+
+def _UnitCellTranslatedMatrix(block, L):
+    """
+    The n_sites x n_sites matrix C of a two-site correlation symmetric in its sites, C[a, b] = C[b, a] (such as
+    <Sz_a Sz_b> or 1/2 <Sp_a Sm_b + Sm_a Sp_b>), of an iMPS of unit cell L, from its block = C[:L, :] (the sites of
+    the first unit cell with all n_sites sites) by the translation invariance of the iMPS by its unit cell,
+    C[a + nL, b + nL] = C[a, b]: C[a, b] = block[a % L, b - (a // L) L] if a // L <= b // L, else C[b, a].
+    """
+    n_sites = block.shape[1]
+    a = np.arange(n_sites)[:, None]
+    b = np.arange(n_sites)[None, :]
+    upper = (a // L) <= (b // L)
+    first, second = np.where(upper, a, b), np.where(upper, b, a)
+    return block[first % L, second - (first // L) * L]
+
+
+def CalculateInfiniteMPSSpinCorrelationComponents(psi, n_sites):
+    """
+    CalculateSpinSpinCorrelationComponents of the infinite MPS psi on its first n_sites sites (a multiple of psi.L),
+    using that psi is invariant under translation by its unit cell (exact, no further symmetry assumed): only the
+    correlations of the psi.L sites of the first unit cell with all n_sites sites are calculated, psi.L instead of
+    n_sites sweeps per operator. Also <Sm_i Sp_j> = conj(<Sp_i Sm_j>) for i != j (Hermitian conjugation), so the
+    transverse correlations need only <Sp_i Sm_j> (and <Sm_i Sp_i> on site, from the first unit cell).
+    """
+    assert psi.bc == "infinite", "for an infinite MPS only"
+    L = psi.L
+    assert n_sites % L == 0, f"{n_sites} sites are not whole unit cells of the iMPS ({L} sites)"
+    cell, sites = np.arange(L), np.arange(n_sites)
+    pm = psi.correlation_function("Sp", "Sm", sites1=cell, sites2=sites)
+    zz = psi.correlation_function("Sz", "Sz", sites1=cell, sites2=sites)
+    mp_onsite = np.diag(psi.correlation_function("Sm", "Sp", sites1=cell, sites2=cell))
+    transverse = np.real(pm).copy()  # 1/2 (<Sp_i Sm_j> + <Sm_i Sp_j>) = Re<Sp_i Sm_j> for i != j
+    transverse[cell, cell] = np.real(0.5 * (pm[cell, cell] + mp_onsite))
+    transverse = _UnitCellTranslatedMatrix(transverse, L)
+    zz_corr = _UnitCellTranslatedMatrix(zz, L)
     return {"total": transverse + zz_corr, "transverse": transverse, "xx": 0.5 * transverse,
             "longitudinal": zz_corr}
 

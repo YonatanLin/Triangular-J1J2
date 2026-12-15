@@ -472,6 +472,7 @@ def CalculateSpinCorrelationsLx(results_dir, Lx, psi_filename=None):
                        [mps_lat.position(mps_lat.mps2lat_idx(i)) for i in range(psi.L)]), \
         "the first sites of the Lx columns lattice are not those of the MPS"
     spec.structure_factor_plot_mode = "voronoi"
+    spec.structure_factor_show_kpoints = False
 
     out_dir = _normalize_results_dir(results_dir) / f"{SPIN_CORRELATIONS_LX}_{Lx}"
     out_dir.mkdir(exist_ok=True)

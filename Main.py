@@ -1210,6 +1210,8 @@ class DMRGLatticeSpec:
     structure_factor_plot_mode = "interpolate"
     # n_repeat of plot_structure_factor: number of S(k) periods drawn on each side of the central one
     structure_factor_n_repeat = 0
+    # show_kpoints of plot_structure_factor: mark the k points of the grid
+    structure_factor_show_kpoints = True
 
     def lattice(self, site, Lx, Ly, bc_MPS, bc):
         raise NotImplementedError
@@ -1424,7 +1426,7 @@ def J1J2CorrelationsOutput(spec, lat, lat_for_corr, corrs, fig_lat, results_dir)
 
     fig_corr, ax_corr = plt.subplots(figsize=(6, 5))
     plot_structure_factor(ks, spin_corr_k, lat, ax_corr, mode=spec.structure_factor_plot_mode,
-                          n_repeat=spec.structure_factor_n_repeat)
+                          n_repeat=spec.structure_factor_n_repeat, show_kpoints=spec.structure_factor_show_kpoints)
     spec.plot_brillouin_zone(ax_corr)
 
     special_points_structure_factor = calculateStructureFactorAtSpecialPoints(lat_for_corr, spin_corr_x,

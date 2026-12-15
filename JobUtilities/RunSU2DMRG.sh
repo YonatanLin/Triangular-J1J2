@@ -6,12 +6,16 @@
 # svd_min: the Schmidt value cutoff, or None (the default of run_su2_dmrg.jl)
 # init: psi.jld2 of an earlier run, or None (random initial state)
 # cpus: the job's cpus, request_cpus; in a condor job its RequestCpus (the job ad) replaces the argument, so that a
-# request changed with condor_qedit is the one used. JULIA_THREADS julia threads (default 4) and BLAS_THREADS MKL threads
+# request changed with condor_qedit is the one used. JULIA_THREADS julia threads (default 2) and BLAS_THREADS MKL threads
 # each (default cpus / JULIA_THREADS): every julia thread in a BLAS call runs its own MKL threads, so their product is
 # kept <= cpus, or the job uses more cpus than it requested and condor holds it ("CPU usage exceeded request_cpus",
 # YC8 infinite D = 15000: 16 julia x 16 MKL threads used ~33 cpus, 3/4 of it system time). cpus / 2 threads of the
-# garbage collector (its mark phase, while the julia threads are stopped): BenchmarkSU2Threads.sh (YC6x24, D = 2000,
-# 16 cpus, 1 julia thread x 16 MKL threads: one sweep 2338 s, against 3441 s with 1 GC thread and 6776 s with OpenBLAS)
+# garbage collector (its mark phase, while the julia threads are stopped). BenchmarkSU2Threads.sh, YC8 infinite,
+# D = 8000, 30 cpus (2026-12-15), one sweep / the whole stage (environments, correlation lengths) / average cpus:
+# 1 x 30: 37.5 min / 9199 s / 19.2, 2 x 15: 34.7 min / 7343 s / 17.6, 4 x 7: 42.3 min / 7189 s / 12.3,
+# 8 x 3: 64.6 min / 8670 s / 6.8 (julia x MKL threads): 2 x 15 is the fastest stage of 5 sweeps. Earlier (YC6x24,
+# D = 2000, 16 cpus, 1 julia thread x 16 MKL threads): one sweep 2338 s, against 3441 s with 1 GC thread and 6776 s
+# with OpenBLAS.
 # mem_MB: the memory request of the job; 90% of it is julia's heap size hint (the garbage collector works harder near it)
 # A job that is restarted (e.g. after a memory hold) continues from the checkpoint in out_dir, see run_su2_dmrg.jl.
 #
@@ -59,7 +63,7 @@ if [ -n "$job_cpus" ] && [ "$job_cpus" != "$cpus" ]; then
     echo "cpus: $job_cpus of the job ad (RequestCpus), in place of the argument $cpus"
     cpus=$job_cpus
 fi
-julia_threads=${JULIA_THREADS:-4}
+julia_threads=${JULIA_THREADS:-2}
 (( julia_threads > cpus )) && julia_threads=$cpus
 blas_threads=${BLAS_THREADS:-$(( cpus / julia_threads ))}
 (( blas_threads < 1 )) && blas_threads=1

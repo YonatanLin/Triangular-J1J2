@@ -167,7 +167,7 @@ def test_submit_overlap_checks_the_u1_export(cases, tmp_path):
 
     def submit(dir1, dir2):
         return subprocess.run([BASH, (CODE_DIR / "JobUtilities" / "SubmitOverlap.sh").as_posix(), dir1.as_posix(),
-                               dir2.as_posix(), "mem=1000"], capture_output=True, text=True, env=env)
+                               dir2.as_posix(), "ovl", "mem=1000"], capture_output=True, text=True, env=env)
 
     for dir1, dir2 in ((su2_dir, tenpy_dir), (tenpy_dir, su2_dir)):
         result = submit(dir1, dir2)

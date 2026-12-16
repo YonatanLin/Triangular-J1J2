@@ -1,0 +1,18 @@
+# test of the memory floor of RunSU2DMRG.sh (TestMemoryFloor.sh): the same small SU(2) iDMRG with and without it.
+# mkdir -p <out_dir>; condor_submit TestMemoryFloor.sub; the verdict at the end of <out_dir>/test.out (PASSED / FAILED)
+executable = /srv01/technion/yonlin/scripts/Triangular-J1J2/JobUtilities/TestMemoryFloor.sh
+out_dir = /storage/ph_keselman/yonlin/TriangularJ1J2/SU2MemoryFloorTest
+arguments = $(out_dir)
+
+log = $(out_dir)/test.log
+output = $(out_dir)/test.out
+error = $(out_dir)/test.err
+
+# julia (1 thread) and the floor process; the memory of the request is the one the floor is 25% of (RunSU2DMRG.sh
+# takes the job ad's RequestMemory)
+request_cpus = 2
+request_memory = 16000
+
+Initialdir = $(out_dir)
+universe = vanilla
+queue

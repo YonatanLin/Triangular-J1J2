@@ -16,7 +16,13 @@
 # 8 x 3: 64.6 min / 8670 s / 6.8 (julia x MKL threads): 2 x 15 is the fastest stage of 5 sweeps. Earlier (YC6x24,
 # D = 2000, 16 cpus, 1 julia thread x 16 MKL threads): one sweep 2338 s, against 3441 s with 1 GC thread and 6776 s
 # with OpenBLAS.
-# mem_MB: the memory request of the job; 90% of it is julia's heap size hint (the garbage collector works harder near it)
+# mem_MB: the memory request of the job (in a condor job its RequestMemory, as cpus); 90% of it is julia's heap size
+# hint (the garbage collector works harder near it). MEMORY_FLOOR_PERCENT (default 25) of it is the job's memory
+# floor: JobUtilities/memory_floor.py, next to julia, holds ballast while julia uses less and frees it as julia grows,
+# so that condor doesn't hold the job for using < 20% of its request (a run whose bond dimension grows starts at a
+# small fraction of its peak); it also logs julia's memory into out_dir/memory.log, every MEMORY_LOG_EVERY seconds
+# (default 600). MEMORY_FLOOR_PERCENT=0 for no ballast (only the log). TestMemoryFloor.sh checks that the ballast
+# doesn't change the results.
 # A job that is restarted (e.g. after a memory hold) continues from the checkpoint in out_dir, see run_su2_dmrg.jl.
 #
 # The julia packages are those of the environment SU2DMRG/cluster_env (installed by the cluster admin, see its
@@ -57,12 +63,18 @@ init_opt=()
 svd_min_opt=()
 [ "$svd_min" != "None" ] && svd_min_opt=(--svd_min "$svd_min")
 
-# the cpus of the job ad (RequestCpus), when there is one, in place of the argument
+# the cpus and memory of the job ad (RequestCpus, RequestMemory), when there is one, in place of the arguments
 job_cpus=$(sed -n 's/^RequestCpus = \([0-9][0-9]*\)$/\1/p' "${_CONDOR_JOB_AD:-/dev/null}" 2>/dev/null)
 if [ -n "$job_cpus" ] && [ "$job_cpus" != "$cpus" ]; then
     echo "cpus: $job_cpus of the job ad (RequestCpus), in place of the argument $cpus"
     cpus=$job_cpus
 fi
+job_mem_MB=$(sed -n 's/^RequestMemory = \([0-9][0-9]*\)$/\1/p' "${_CONDOR_JOB_AD:-/dev/null}" 2>/dev/null)
+if [ -n "$job_mem_MB" ] && [ "$job_mem_MB" != "$mem_MB" ]; then
+    echo "memory: $job_mem_MB MB of the job ad (RequestMemory), in place of the argument $mem_MB"
+    mem_MB=$job_mem_MB
+fi
+floor_MB=$(( mem_MB * ${MEMORY_FLOOR_PERCENT:-25} / 100 ))
 julia_threads=${JULIA_THREADS:-2}
 (( julia_threads > cpus )) && julia_threads=$cpus
 blas_threads=${BLAS_THREADS:-$(( cpus / julia_threads ))}
@@ -74,6 +86,24 @@ echo "host: $(hostname), cpus: $cpus (julia threads $julia_threads x MKL threads
 "$JULIA" --project="$code_dir/SU2DMRG/cluster_env" -t "$julia_threads" --gcthreads="$gc_threads" \
     --heap-size-hint="$((mem_MB * 9 / 10))M" "$code_dir/SU2DMRG/run_su2_dmrg.jl" \
     "$geometry" "$J2" "$out_dir" --D "$D_list" --iters "$iters" "${svd_min_opt[@]}" --sector "$sector" \
-    --blas_threads "$blas_threads" "${init_opt[@]}"
+    --blas_threads "$blas_threads" "${init_opt[@]}" &
+julia_pid=$!
+mkdir -p "$out_dir"
+# the memory floor next to julia (see memory_floor.py): ballast up to floor_MB while julia uses less, so that condor
+# doesn't hold the job for using < 20% of its request before julia's memory grows; and julia's memory in memory.log
+echo "memory floor: $floor_MB MB (${MEMORY_FLOOR_PERCENT:-25}% of the request), julia's memory in $out_dir/memory.log"
+"$PYTHON" "$code_dir/JobUtilities/memory_floor.py" "$julia_pid" "$floor_MB" --log_every "${MEMORY_LOG_EVERY:-600}" \
+    >> "$out_dir/memory.log" 2>&1 &
+floor_pid=$!
+# a job that is removed / held gets SIGTERM: passed on to both (bash doesn't while it waits)
+trap 'kill "$julia_pid" "$floor_pid" 2> /dev/null' TERM INT
+julia_status=0
+wait "$julia_pid" || julia_status=$?
+kill "$floor_pid" 2> /dev/null || true
+wait "$floor_pid" 2> /dev/null || true
+if [ "$julia_status" -ne 0 ]; then
+    echo "julia failed (exit $julia_status)"
+    exit "$julia_status"
+fi
 
 "$PYTHON" "$code_dir/SU2DMRG/correlations_output.py" "$out_dir"

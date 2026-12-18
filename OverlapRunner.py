@@ -1,5 +1,5 @@
 """
-    python OverlapRunner.py <dir1> <dir2> [psi1_filename] [psi2_filename]
+    python OverlapRunner.py <dir1> <dir2> [psi1_filename] [psi2_filename] [--shift 0|1]
 
     <psi1|psi2> for the MPS pickled in dir1 and dir2 (or their pklFiles_ siblings, see ResultsIO.FindPsi). A psi
     filename "auto" (or omitted) takes the DMRG or Gutzwiller MPS found. A directory of an SU(2) DMRG run
@@ -8,15 +8,23 @@
     The two MPS must be on the same lattice, in the same MPS order (CheckSameLattice), else an error.
     For an infinite MPS the overlap is per unit cell: the dominant eigenvalue eta of the mixed transfer matrix (the
     overlap of N unit cells is eta^N); also |eta|^(1/L), per site.
-    Written to dir1/overlap_with_<dir2 name>.txt. Sent to the cluster by JobUtilities/SendJobsOverlap.sub.
+    --shift 1: <psi1|T|psi2> instead, T the translation of the iMPS psi2 by one column, Ly MPS sites to the right
+    (MPS.roll_mps_unit_cell(Ly)); only for an infinite MPS of the triangular YC cylinder, whose Ly is read from the
+    lattice of dir2 and checked against its directory name (ColumnShiftLy), else an error.
+    Written to dir1/overlap_with_<dir2 name>.txt (_shifted.txt for --shift 1). Sent to the cluster by
+    JobUtilities/SendJobsOverlap.sub.
 """
+import argparse
 import os
-import sys
+import re
 import warnings
 
 from ResultsIO import FindPsi, LoadPath
 
 SU2_PSI_FILE, SU2_U1_DIR, SU2_U1_INDEX = "psi.jld2", "u1", "u1_mps.json"
+# the geometry directory of the DMRG and SU(2) DMRG runs (Main.TriangularGeometryDirName), the parent of a run directory
+TRIANGULAR_GEOMETRY_DIR_NAME = re.compile(r"Lx_\d+_Ly_(\d+)_bc_[op]+_(YC|XC)(?:_rm_.+)?")
+SHIFT_GEOMETRY = "YC"  # the only geometry of --shift
 
 
 def IsSU2Run(results_dir):
@@ -114,16 +122,109 @@ def CheckSameLattice(dirs, psis, su2):
     print(f"the same lattice and MPS order: {src1}, {src2}")
 
 
-def OverlapOutputFile(dir1, dir2):
-    return os.path.join(dir1, f"overlap_with_{os.path.basename(os.path.normpath(dir2))}.txt")
+def NameGeometry(results_dir):
+    """
+        (geometry, Ly, name) of the triangular cylinder of results_dir from its directory name: a Gutzwiller run by its
+        own name (Main.GutzwillerCaseDirName, PostProcess.TRIANGULAR_GUTZWILLER_CASE_NAME), a DMRG or SU(2) DMRG run by
+        that of its parent, the geometry directory Lx_<Lx>_Ly_<Ly>_bc_<bc>_<geometry> (Main.TriangularGeometryDirName).
+        geometry: YC, XC or YC<Ly>-1 (the helical YC cylinder). None if neither name is of a triangular run.
+    """
+    from pathlib import Path
+    from PostProcess import TRIANGULAR_GUTZWILLER_CASE_NAME
+    path = Path(os.path.normpath(results_dir))
+    match = TRIANGULAR_GUTZWILLER_CASE_NAME.match(path.name)
+    if match is not None:
+        return match.group(3), int(match.group(2)), path.name
+    match = TRIANGULAR_GEOMETRY_DIR_NAME.fullmatch(path.parent.name)
+    if match is not None:
+        return match.group(2), int(match.group(1)), path.parent.name
+    return None
 
 
-def CalculateOverlap(dir1, dir2, psi1_filename="auto", psi2_filename="auto"):
-    """ <psi1|psi2> (per unit cell for an infinite MPS), written to OverlapOutputFile(dir1, dir2). Returns it. """
+def LatticeGeometry(results_dir, is_su2):
+    """
+        (geometry, Ly, bc_MPS, source) of the lattice of results_dir: an SU(2) DMRG run by its geometry.json, a tenpy run
+        by its mps_lattice.pkl (Gutzwiller), else lattice.pkl (DMRG). geometry: Kagome, YC, XC or YC<Ly>-1 (helical, by
+        the shift lat.bc_shift). None for a tenpy run with neither (an older Gutzwiller run).
+    """
+    import json
+    from tenpy.models.lattice import Kagome
+    from ResultsIO import FindPkl, LoadLattice, LATTICE_FILE, MPS_LATTICE_FILE
+
+    if is_su2:
+        path = os.path.join(results_dir, "geometry.json")
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"{results_dir} is an SU(2) DMRG run without its {path}")
+        with open(path) as f:
+            g = json.load(f)
+        return g["lattice"], int(g["Ly"]), g["bc_MPS"], path
+    for fname in (MPS_LATTICE_FILE, LATTICE_FILE):
+        path = FindPkl(results_dir, fname)
+        if path is None:
+            continue
+        lat = LoadLattice(results_dir, fname)
+        Ly = int(lat.Ls[1])
+        if isinstance(lat, Kagome):
+            return "Kagome", Ly, lat.bc_MPS, str(path)
+        from JiangAnalysis import _LatticeGeometry
+        try:
+            geometry = _LatticeGeometry(lat)
+        except ValueError as e:
+            raise ValueError(f"{path}: not a triangular lattice ({e})") from e
+        if geometry == "YC" and lat.bc_shift is not None and int(lat.bc_shift[0]) != 0:
+            geometry = f"YC{Ly}-1"
+        return geometry, Ly, lat.bc_MPS, str(path)
+    return None
+
+
+def ColumnShiftLy(results_dir, is_su2):
+    """
+        Ly, the MPS sites of one column of the iMPS of results_dir, for --shift. Read from its lattice (LatticeGeometry;
+        an older Gutzwiller run without a lattice file: its directory name alone) and checked against its directory
+        name (NameGeometry): the same geometry and Ly. Raises unless it is the triangular YC cylinder (not helical)
+        with an infinite MPS. Needs no MPS, so that a wrong directory fails before loading the states.
+    """
+    name = NameGeometry(results_dir)
+    if name is None:
+        raise ValueError(f"--shift: no triangular geometry and Ly in the name of {results_dir} (a Gutzwiller case dir "
+                         f"name) or of its parent (Lx_<Lx>_Ly_<Ly>_bc_<bc>_<geometry>)")
+    geometry, Ly, source = name
+    lattice = LatticeGeometry(results_dir, is_su2)
+    if lattice is not None:
+        lat_geometry, lat_Ly, bc_MPS, lat_source = lattice
+        if (lat_geometry, lat_Ly) != (geometry, Ly):
+            raise ValueError(f"--shift: the lattice {lat_source} is {lat_geometry} with Ly = {lat_Ly}, the directory "
+                             f"name {source} {geometry} with Ly = {Ly}")
+        assert bc_MPS == "infinite", f"--shift needs an infinite MPS, {lat_source} is {bc_MPS}"
+        source = f"{lat_source} and the directory name {source}"
+    else:
+        source = f"the directory name {source} (no lattice file)"
+    if geometry != SHIFT_GEOMETRY:
+        raise ValueError(f"--shift is for the triangular {SHIFT_GEOMETRY} cylinder only, {results_dir} is {geometry}")
+    print(f"--shift: triangular {geometry}, Ly = {Ly} ({source})")
+    return Ly
+
+
+def ShiftByOneColumn(psi, Ly):
+    """ the iMPS psi translated by one column, Ly MPS sites to the right (in place, exact: the unit cell rolled) """
+    assert psi.bc == "infinite", f"--shift needs an infinite MPS, not {psi.bc}"
+    assert psi.L % Ly == 0, f"the {psi.L} sites of the iMPS unit cell are not whole columns of Ly = {Ly}"
+    psi.roll_mps_unit_cell(Ly)
+
+
+def OverlapOutputFile(dir1, dir2, shift=False):
+    name = os.path.basename(os.path.normpath(dir2))
+    return os.path.join(dir1, f"overlap_with_{name}{'_shifted' if shift else ''}.txt")
+
+
+def CalculateOverlap(dir1, dir2, psi1_filename="auto", psi2_filename="auto", shift=False):
+    """ <psi1|psi2> (per unit cell for an infinite MPS), or for shift <psi1|T|psi2>, T the translation of psi2 by one
+        column (ColumnShiftLy), written to OverlapOutputFile(dir1, dir2, shift). Returns it. """
     dirs, fnames = (dir1, dir2), (psi1_filename, psi2_filename)
     su2 = [IsSU2Run(d) for d in dirs]
     for d, fname, is_su2 in zip(dirs, fnames, su2):
         assert not (is_su2 and fname != "auto"), f"{d} is an SU(2) DMRG run, its state is u1/, not {fname}"
+    shift_Ly = ColumnShiftLy(dir2, su2[1]) if shift else None  # before loading the states
     # the SU(2) states first checked to have their U(1) export, before loading anything
     psi_files = [SU2U1Dir(d) if is_su2 else FindPsi(d, None if fname == "auto" else fname)
                  for d, fname, is_su2 in zip(dirs, fnames, su2)]
@@ -135,6 +236,8 @@ def CalculateOverlap(dir1, dir2, psi1_filename="auto", psi2_filename="auto"):
     psis = [LoadCanonicalSU2Psi(f, other_site) if is_su2 else psi for f, psi, is_su2 in zip(psi_files, psis, su2)]
     psi1, psi2 = psis
     CheckSameLattice(dirs, psis, su2)
+    if shift:
+        ShiftByOneColumn(psi2, shift_Ly)
 
     infinite = psi1.bc == "infinite"
     with warnings.catch_warnings():
@@ -144,15 +247,25 @@ def CalculateOverlap(dir1, dir2, psi1_filename="auto", psi2_filename="auto"):
     lines = [f"psi1: {psi_files[0]} (bc={psi1.bc}, L={psi1.L}, chi={max(psi1.chi)})",
              f"psi2: {psi_files[1]} (bc={psi2.bc}, L={psi2.L}, chi={max(psi2.chi)})",
              f"<psi1|psi2> = {complex(eta):.12f}, abs = {abs(eta):.12f}"]
+    if shift:
+        lines.insert(2, f"T: psi2 shifted by one column, Ly = {shift_Ly} MPS sites to the right")
+        lines[-1] = lines[-1].replace("<psi1|psi2>", "<psi1|T|psi2>")
     if infinite:
         lines[-1] += f", abs per site = {abs(eta) ** (1 / psi1.L):.12f} (per unit cell: dominant eigenvalue of " \
                      f"the mixed transfer matrix)"
-    with open(OverlapOutputFile(dir1, dir2), "w") as f:
+    with open(OverlapOutputFile(dir1, dir2, shift), "w") as f:
         f.write("\n".join(lines) + "\n")
     print("\n".join(lines))
     return eta
 
 
 if __name__ == "__main__":
-    assert len(sys.argv) in (3, 4, 5), __doc__
-    CalculateOverlap(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("dir1")
+    parser.add_argument("dir2")
+    parser.add_argument("psi1_filename", nargs="?", default="auto")
+    parser.add_argument("psi2_filename", nargs="?", default="auto")
+    parser.add_argument("--shift", type=int, choices=(0, 1), default=0,
+                        help="1: shift psi2 by one column (Ly MPS sites), triangular YC iMPS only")
+    args = parser.parse_args()
+    CalculateOverlap(args.dir1, args.dir2, args.psi1_filename, args.psi2_filename, shift=bool(args.shift))

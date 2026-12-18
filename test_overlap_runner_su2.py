@@ -30,8 +30,12 @@ def FindBash():
     if os.name != "nt":
         return shutil.which("bash")
     git = shutil.which("git")
-    bash = Path(git).resolve().parents[1] / "bin" / "bash.exe" if git else None
-    return str(bash) if bash is not None and bash.is_file() else None
+    if git is None:
+        return None
+    # git.exe is in Git/cmd or Git/bin, or in Git/mingw64/bin
+    bash = next((d / "bin" / "bash.exe" for d in Path(git).resolve().parents[1:3] if (d / "bin" / "bash.exe").is_file()),
+                None)
+    return None if bash is None else str(bash)
 
 
 BASH = FindBash()

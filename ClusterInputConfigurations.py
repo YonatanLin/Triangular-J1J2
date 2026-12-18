@@ -75,6 +75,34 @@ dmrg_params_excluded_from_dirname = ["initial_psi_dir"]
 kagome_dmrg_input_params = [param for param in dmrg_input_params
                             if param[0] not in ("geometry", "ramp", "remove_sites")]
 
+# the adiabatic flux insertion (FluxInsertion.TriangularFluxInsertionJ1J2DMRG), fluxes in units of pi; see
+# FluxInsertionJ1J2DMRG for the meaning and defaults of the optional ones
+flux_dmrg_input_params = [
+    ("Lx", int),
+    ("Ly", int),
+    ("bc", str),
+    ("bc_MPS", str),
+    ("geometry", str),
+    ("initial_psi_dir", str),  # the converged zero flux DMRG run (its psi_gs.pkl)
+    ("J2", float),
+    ("chi_max", int),
+    ("Delz", float, 1.0),
+    ("flux_max", float, 2.0),
+    ("flux_step", float, 0.1),
+    ("max_sweeps", int, 5),
+    ("min_sweeps", int, 2),
+    ("max_E_err", float, 1.0e-8),
+    ("max_S_err", float, 1.0e-5),
+    ("svd_min", float, 1.0e-7),
+    ("max_sweeps_start", int, 20),
+    ("min_fidelity", float, 0.95),
+    ("min_start_fidelity", float, 0.999),
+    ("max_infidelity_ratio", optional_float, 10.0),  # None: no jump check of the infidelity
+    ("max_refinements", int, 3),
+    ("n_tm_eigs", int, 10),
+    ("save_correlations", parse_bool, True),
+    ("initial_psi_fname", optional_str, None)]
+
 postprocess_input_params = [
     ("results_dir", str),
     ("post_process_type", str)

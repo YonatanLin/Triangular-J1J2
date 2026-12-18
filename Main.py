@@ -1017,11 +1017,29 @@ def CreateKagomeCaseDir(main_results_dir, Lx, Ly, bc, bc_MPS, initial_state, con
                                                     max_sweeps, norm_magz, Delz, mixer, ramp))
 
 
-def GenerateJ1J2SpinModel(J2, Delz, lat):
-    """ the XXZ J1J2 model on the nearest and next nearest neighbors of lat, J1 = 1 """
+def AddFluxXYCoupling(model, J_xy, u1, u2, dx, theta, couplings_list):
+    """ J_xy (Sx Sx + Sy Sy) = J_xy / 2 (S+_1 S-_2 + h.c.) on the bond u1 -> u2 (dx), twisted by the flux theta through
+        the cylinder (lattice axis 1) with tenpy's coupling_strength_add_ext_flux: the whole phase on the bonds across
+        the boundary of axis 1 (seam gauge), e^{-i theta} on those with dx[1] > 0, as the Gutzwiller fluxes. An up spin
+        moving once around the cylinder picks up e^{i theta}. The strength is complex even at theta = 0, so that the
+        MPO of the flux model has the same legs (and dtype) at all theta. """
+    if model.lat.bc[1]:
+        raise ValueError("the flux through the cylinder needs a lattice periodic along axis 1")
+    strength = model.coupling_strength_add_ext_flux(0.5 * J_xy, dx, [0, theta])
+    AddAndTrackCoupling(model, strength, u1, "Sp", u2, "Sm", dx, couplings_list, plus_hc=True)
+
+
+def GenerateJ1J2SpinModel(J2, Delz, lat, theta=None):
+    """ the XXZ J1J2 model on the nearest and next nearest neighbors of lat, J1 = 1.
+        theta: None for the model without flux (real); a float (also 0.0) for the model with the flux theta through
+        the cylinder (axis 1 of lat), the xy terms across the boundary twisted (AddFluxXYCoupling), complex at every
+        theta. The flux insertion (FluxInsertion.py) uses theta = 0.0 for its zero flux, so that the MPO is the same
+        at every flux. """
     J1 = 1.0
     assert(len(lat.pairs["nearest_neighbors"]) > 0 and
            len(lat.pairs["next_nearest_neighbors"]) > 0)
+    if theta is not None:
+        return _GenerateJ1J2FluxSpinModel(J1, J2, Delz, lat, theta)
 
     J1_xy = J1
     J1_z = J1 * Delz
@@ -1042,6 +1060,22 @@ def GenerateJ1J2SpinModel(J2, Delz, lat):
                                 nnn_couplings_list)
     J1J2_model.init_H_from_terms()
     return J1J2_model, nnn_couplings_list
+
+
+def _GenerateJ1J2FluxSpinModel(J1, J2, Delz, lat, theta):
+    """ GenerateJ1J2SpinModel with the flux theta: the zz terms of SpinModel (Jz only), the xy terms twisted """
+    model = SpinModel({"lattice": lat, "Jx": 0.0, "Jy": 0.0, "Jz": J1 * Delz})
+    model.manually_call_init_H = True
+    nn_couplings_list = []
+    for u1, u2, dx in lat.pairs["nearest_neighbors"]:
+        AddFluxXYCoupling(model, J1, u1, u2, dx, theta, nn_couplings_list)
+    nnn_couplings_list = []
+    if abs(J2) > 0.0:
+        for u1, u2, dx in lat.pairs["next_nearest_neighbors"]:
+            AddFluxXYCoupling(model, J2, u1, u2, dx, theta, nnn_couplings_list)
+            AddAndTrackCoupling(model, J2 * Delz, u1, "Sz", u2, "Sz", dx, [])
+    model.init_H_from_terms()
+    return model, nnn_couplings_list
 
 
 def calculateGutzwillerEnergyTriangularJ1J2(psi, Lx, Ly, bc_MPS, J2, Delz, bc, geometry):

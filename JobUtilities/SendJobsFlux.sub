@@ -1,0 +1,28 @@
+# Adiabatic flux insertion of the triangular J1J2 model (TriangularJ1J2FluxRunner.py, FluxInsertion.py), one job per
+# line of flux_condor_cases.txt, written by CreateTriangularFluxInput.py. From the cluster root dir:
+#   python /srv01/technion/yonlin/scripts/Triangular-J1J2/CreateTriangularFluxInput.py FluxInsertion_<date>/ <input file>
+#   condor_submit /srv01/technion/yonlin/scripts/Triangular-J1J2/JobUtilities/SendJobsFlux.sub
+# optional: mem=<MB> (default 60000), cpus=<n> (default 30).
+# A job that stops (held, evicted, AdiabaticityLost) resumes from flux_checkpoint.pkl of its directory when submitted
+# again with the same cases file; flux_status.txt says how it stopped.
+executable = /Local/ph_keselman/anaconda3/envs/tenpy/bin/python
+arguments = /srv01/technion/yonlin/scripts/Triangular-J1J2/TriangularJ1J2FluxRunner.py --Lx $(Lx) --Ly $(Ly) --bc $(bc) --bc_MPS $(bc_MPS) --geometry $(geometry) --initial_psi_dir $(initial_psi_dir) --J2 $(J2) --chi_max $(chi_max) --Delz $(Delz) --flux_max $(flux_max) --flux_step $(flux_step) --max_sweeps $(max_sweeps) --min_sweeps $(min_sweeps) --max_E_err $(max_E_err) --max_S_err $(max_S_err) --svd_min $(svd_min) --max_sweeps_start $(max_sweeps_start) --min_fidelity $(min_fidelity) --min_start_fidelity $(min_start_fidelity) --max_infidelity_ratio $(max_infidelity_ratio) --max_refinements $(max_refinements) --n_tm_eigs $(n_tm_eigs) --save_correlations $(save_correlations) --initial_psi_fname $(initial_psi_fname)
+root_dir = /storage/ph_keselman/yonlin/TriangularJ1J2
+case_folder = $(root_dir)/$(case_folder_name)
+log_name = run
+
+log = $(case_folder)/$(log_name).log
+output = $(case_folder)/$(log_name).out
+error = $(case_folder)/$(log_name).err
+
+# the YC6 chi 3000 iDMRG (real) peaked at 18 GB; the flux MPS and environments are complex (twice that), and the
+# previous state is kept for the fidelity
+request_cpus = $(cpus:30)
+RequestMemory = $(mem:60000)
+environment = "OMP_NUM_THREADS=$(cpus:30) MKL_NUM_THREADS=$(cpus:30)"
+
+Initialdir = $(case_folder)
+universe = vanilla
+input_file = $(root_dir)/flux_condor_cases.txt
+
+queue Lx, Ly, bc, bc_MPS, geometry, initial_psi_dir, J2, chi_max, Delz, flux_max, flux_step, max_sweeps, min_sweeps, max_E_err, max_S_err, svd_min, max_sweeps_start, min_fidelity, min_start_fidelity, max_infidelity_ratio, max_refinements, n_tm_eigs, save_correlations, initial_psi_fname, case_folder_name from $(input_file)

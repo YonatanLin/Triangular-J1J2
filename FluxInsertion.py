@@ -241,13 +241,29 @@ def LoadCheckpoint(results_dir):
     return None
 
 
-def FluxInsertionResultsDir(spec, Lx, Ly, bc, J2, Delz, chi_max, flux_step, initial_psi_dir):
-    """ the local results directory of the flux insertion (on the cluster the run directory, ./) """
+def FluxInsertionCaseDirName(spec, Lx, Ly, bc, bc_MPS, J2, Delz, chi_max, flux_step, initial_psi_dir):
+    """ (geometry dir, params dir) of a flux insertion: <bc_MPS>_J2_<J2>_Delz_<Delz>_chi_<chi>_dflux_<step>_init_<the
+        directory name of initial_psi_dir>/ """
     geometry_dir = (TriangularGeometryDirName(Lx, Ly, bc, spec.geometry) if isinstance(spec, TriangularDMRGSpec)
                     else f"Kagome_Lx_{Lx}_Ly_{Ly}/")
     init_name = Path(str(initial_psi_dir).rstrip("/\\")).name
-    return (glob_results_dir + spec.local_results_dir_name + "FluxInsertion/" + geometry_dir +
-            f"J2_{J2}_Delz_{Delz}_chi_{chi_max}_dflux_{flux_step}_init_{init_name}/")
+    return geometry_dir, f"{bc_MPS}_J2_{J2}_Delz_{Delz}_chi_{chi_max}_dflux_{flux_step}_init_{init_name}/"
+
+
+def FluxInsertionResultsDir(spec, Lx, Ly, bc, bc_MPS, J2, Delz, chi_max, flux_step, initial_psi_dir):
+    """ the local results directory of the flux insertion (on the cluster the run directory, ./) """
+    return (glob_results_dir + spec.local_results_dir_name + "FluxInsertion/" +
+            "".join(FluxInsertionCaseDirName(spec, Lx, Ly, bc, bc_MPS, J2, Delz, chi_max, flux_step, initial_psi_dir)))
+
+
+def CreateTriangularFluxCaseDir(main_results_dir, Lx, Ly, bc, bc_MPS, geometry, initial_psi_dir, J2, chi_max,
+                                Delz=1.0, flux_step=0.1, **_):
+    """ the cluster run directory of a triangular flux insertion, main_results_dir + FluxInsertionCaseDirName, created
+        (CreateTriangularFluxInput.py); the other run parameters are not in the name """
+    results_dir = main_results_dir + "".join(FluxInsertionCaseDirName(
+        TriangularDMRGSpec(geometry), Lx, Ly, bc, bc_MPS, J2, Delz, chi_max, flux_step, initial_psi_dir))
+    Path(results_dir).mkdir(parents=True, exist_ok=True)
+    return results_dir
 
 
 class _FluxRun:
@@ -400,8 +416,8 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, J2=0.0, Del
     if chi_max is None:
         raise ValueError("the flux insertion needs chi_max")
     if results_dir is None:
-        results_dir = (FluxInsertionResultsDir(spec, Lx, Ly, bc, J2, Delz, chi_max, flux_step, initial_psi_dir)
-                       if local else "./")
+        results_dir = "./" if not local else FluxInsertionResultsDir(spec, Lx, Ly, bc, bc_MPS, J2, Delz, chi_max,
+                                                                     flux_step, initial_psi_dir)
     Path(results_dir).mkdir(parents=True, exist_ok=True)
 
     params = _RunParams(spec, Lx, Ly, bc, bc_MPS, conserve, J2, Delz, initial_psi_dir, chi_max=chi_max,

@@ -389,3 +389,54 @@ def test_branch_symmetry_at_half_pi(stripe_scan):
     fluxes, residuals = FI.FluxBranchSymmetryResiduals(scan, scan)
     np.testing.assert_allclose(fluxes, [0.5, 0.75, 1.0, 1.25, 1.5])
     assert np.max(np.abs(residuals)) < 1e-6
+
+
+# ---------------------------------------------------------------- the cluster input
+
+def test_cluster_input_round_trip(tmp_path, monkeypatch):
+    """ the YC6 input file (JobUtilities/flux_input_YC6.txt) through CreateTriangularFluxInput (run directory and
+        flux_condor_cases.txt), the arguments line of SendJobsFlux.sub and the parser of TriangularJ1J2FluxRunner: the
+        runner gets the parameters of the input file (and the defaults of the others) """
+    import re
+    import shlex
+    from pathlib import Path
+    from ClusterInputConfigurations import (CreateTriangularCaseDirFromInputFile, RunFromCommandLine,
+                                            flux_dmrg_input_params)
+
+    code_dir = Path(FI.__file__).parent
+    monkeypatch.chdir(tmp_path)
+    CreateTriangularCaseDirFromInputFile("FluxInsertion_test/", str(code_dir / "JobUtilities" / "flux_input_YC6.txt"),
+                                         flux_dmrg_input_params, [], FI.CreateTriangularFluxCaseDir,
+                                         "flux_condor_cases.txt")
+    lines = (tmp_path / "flux_condor_cases.txt").read_text().splitlines()
+    assert len(lines) == 1
+    values = lines[0].split(" ")
+
+    sub = (code_dir / "JobUtilities" / "SendJobsFlux.sub").read_text()
+    queue = [name.strip() for name in re.search(r"^queue (.*) from", sub, re.M).group(1).split(",")]
+    assert queue == [p[0] for p in flux_dmrg_input_params] + ["case_folder_name"]
+    case = dict(zip(queue, values, strict=True))
+    assert case["case_folder_name"] == ("FluxInsertion_test/Lx_2_Ly_6_bc_pp_YC/infinite_J2_0.125_Delz_1.0_chi_3000_"
+                                        "dflux_0.1_init_infinite_init_stripe60_conserve_1_J2_0.125_chi_3000_"
+                                        "maxsweeps_30_mix_0/")
+    assert (tmp_path / case["case_folder_name"]).is_dir()
+
+    arguments = re.search(r"^arguments = (.*)$", sub, re.M).group(1)
+    argv = shlex.split(re.sub(r"\$\((\w+)\)", lambda m: case[m.group(1)], arguments))
+    assert argv[0].endswith("/TriangularJ1J2FluxRunner.py")
+    received = {}
+    monkeypatch.setattr("sys.argv", argv)
+    RunFromCommandLine(flux_dmrg_input_params, lambda **kwargs: received.update(kwargs))
+    assert received["Lx"] == 2 and received["Ly"] == 6 and received["bc"] == "periodic-periodic"
+    assert received["bc_MPS"] == "infinite" and received["geometry"] == "YC"
+    assert received["initial_psi_dir"].endswith(
+        "/TriangularJ1J2DMRG_10_30/Lx_2_Ly_6_bc_pp_YC/infinite_init_stripe60_conserve_1_J2_0.125_chi_3000_maxsweeps_30_mix_0/")
+    assert received["J2"] == 0.125 and received["chi_max"] == 3000 and received["Delz"] == 1.0
+    assert received["flux_max"] == 2.0 and received["flux_step"] == 0.1 and received["max_sweeps"] == 5
+    # the defaults of the parameters left out of the input file
+    assert received["max_infidelity_ratio"] == 10.0 and received["save_correlations"] is True
+    assert received["initial_psi_fname"] is None and received["min_start_fidelity"] == 0.999
+    # the runner's function takes them all
+    import inspect
+    signature = inspect.signature(FI.FluxInsertionJ1J2DMRG)
+    assert all(name in signature.parameters for name in received if name not in ("geometry",))

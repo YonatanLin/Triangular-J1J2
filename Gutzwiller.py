@@ -31,7 +31,7 @@ from Main import (AbsMagzFromNormMagz, BuildTriangularLattice, TriangularXC, LxI
                   BuildKagomeLattice, PlotKagomeBrillouinZone, glob_results_dir, code_dir, meetings_dir,
                   model_type_dirac, model_type_Z2, pauli_x, pauli_y, pauli_z, ResolveJastrowTrotterRes,
                   ResolveVirtualParity, VirtualParitiesToRun, RemovedSitesDisabled, GUTZ_METHOD_TEMFPY, GUTZ_METHOD_FACTORIZED,
-                  ResolveSectorChiMax, IMPS_LX_FACTOR_DEFAULT)
+                  ResolveSectorChiMax, IMPS_LX_FACTOR_DEFAULT, Z2_NEMATIC_BONDS, Z2_NEMATIC_BOND_DEFAULT)
 
 svd_min_slater_default = 5e-7
 jastrow_default_total_trunc = 1.e-5
@@ -831,22 +831,31 @@ def TestDictsAreCompatible(couplings_dict, expected_couplings_dict):
             exit(1)
 
 
-def GetZ2CouplingDictFromStrengths(nn_10, nn_11, nnn_21, nnn_1m1):
+def GetZ2CouplingDictFromStrengths(nn_10, nn_11, nnn_21, nnn_1m1, nematic_bond=Z2_NEMATIC_BOND_DEFAULT):
     """
         Nematic bond classes of Iqbal et al. (labels in their basis a1 = (1, 0), a2 = (-1/2, sqrt(3)/2), Fig. 3a)
-        mapped to the YC lattice basis a1 = (1, 0), a2 = (1/2, sqrt(3)/2):
+        mapped to the YC lattice basis a1 = (1, 0), a2 = (1/2, sqrt(3)/2), for the default nematic_bond e2:
             NN  (1,0) [0 deg], (0,1) [120 deg]  -> (1,0), (-1,1)
             NN  (1,1) [60 deg]                  -> (0,1)
             NNN (2,1) [30 deg], (1,2) [90 deg]  -> (1,1), (-1,2)
             NNN (1,-1) [-30 deg]                -> (-2,1)
         the classes are related by the reflection about the 60 degree axis, which the nematic ansatz keeps.
+        nematic_bond (Main.Z2_NEMATIC_BONDS): the NN direction e1, e2 or e2-e1 with the amplitude nn_11; the NNN
+        direction perpendicular to it gets nnn_1m1, the other two NN (NNN) directions nn_10 (nnn_21). The three choices
+        are the ansatz rotated by multiples of 60 degrees (the amplitudes are real and symmetric under i <-> j, and the
+        on site terms uniform, so the rotation needs no gauge transformation).
     """
-    return {(1, 0): nn_10, (-1, 1): nn_10, (0, 1): nn_11,
-            (1, 1): nnn_21, (-1, 2): nnn_21, (-2, 1): nnn_1m1}
+    assert nematic_bond in Z2_NEMATIC_BONDS, f"nematic_bond {nematic_bond} is not one of {list(Z2_NEMATIC_BONDS)}"
+    special_nn, special_nnn = Z2_NEMATIC_BONDS[nematic_bond]
+    nn = {dr: (nn_11 if dr == special_nn else nn_10) for dr in ((1, 0), (0, 1), (-1, 1))}
+    nnn = {dr: (nnn_1m1 if dr == special_nnn else nnn_21) for dr in ((1, 1), (-1, 2), (-2, 1))}
+    return {**nn, **nnn}
 
 
-def Z2MeanFieldModelOptimalQSL(bond_sign=1, flux=0):
-    """ Z2{0}A nematic spin liquid, final SR parameters of Fig. 6a of Iqbal et al. (J2 = J1 / 8, chi_(1,0) = 1) """
+def Z2MeanFieldModelOptimalQSL(bond_sign=1, flux=0, nematic_bond=Z2_NEMATIC_BOND_DEFAULT):
+    """ Z2{0}A nematic spin liquid, final SR parameters of Fig. 6a of Iqbal et al. (J2 = J1 / 8, chi_(1,0) = 1).
+        nematic_bond: the NN direction (e1, e2 or e2-e1) with the special amplitudes chi_(1,1), Delta_(1,1), see
+        GetZ2CouplingDictFromStrengths. """
     zeta = -0.8
     mu = 0.8
 
@@ -862,9 +871,9 @@ def Z2MeanFieldModelOptimalQSL(bond_sign=1, flux=0):
 
     model_params = {"mu": mu, "zeta": zeta, "init_H_MPO": False, "bond_sign": bond_sign, "flux": flux}
     model_params["hoppings"] = GetZ2CouplingDictFromStrengths(nn_10_hopping, nn_11_hopping, nnn_21_hopping,
-                                                              nnn_1m1_hopping)
+                                                              nnn_1m1_hopping, nematic_bond)
     model_params["pairings"] = GetZ2CouplingDictFromStrengths(nn_10_pairing, nn_11_pairing, nnn_21_pairing,
-                                                              nnn_1m1_pairing)
+                                                              nnn_1m1_pairing, nematic_bond)
     return model_params
 
 
@@ -1234,8 +1243,11 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
     results_dir_name = "MonopoleCondensateGutzwiller/"
 
     def __init__(self, geometry, model_type, z2_bond_sign=1, helical=False, remove_sites=None, nnn_hopping=0.0,
-                 circ_hopping=1.0):
-        """ helical: the helical YC cylinder YCLy-1, see helical_bc_shift
+                 circ_hopping=1.0, z2_nematic_bond=Z2_NEMATIC_BOND_DEFAULT):
+        """ z2_nematic_bond: nematic axis of the Z2 ansatz, the NN direction (e1, e2 or e2-e1) with the special
+                             amplitudes (Main.Z2_NEMATIC_BONDS, GetZ2CouplingDictFromStrengths); e2 goes around the YC
+                             cylinder
+            helical: the helical YC cylinder YCLy-1, see helical_bc_shift
             remove_sites: the spin sites removed from the finite cylinder (Main.ParseRemovedSites), the fermion lattice
                           without both flavors of each
             nnn_hopping: NNN hopping of the Dirac pi flux ansatz (AddPathNNNHopping). Disabled: any nonzero value
@@ -1255,7 +1267,13 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
                 "the hopping anisotropy is implemented for the (non helical) YC cylinder, whose e2 bonds go around it"
         self.geometry = geometry
         self.model_type = model_type
+        z2_nematic_bond = str(z2_nematic_bond)
+        assert z2_nematic_bond in Z2_NEMATIC_BONDS, \
+            f"z2_nematic_bond {z2_nematic_bond} is not one of {list(Z2_NEMATIC_BONDS)}"
+        assert z2_nematic_bond == Z2_NEMATIC_BOND_DEFAULT or model_type == model_type_Z2, \
+            "z2_nematic_bond is for the Z2 ansatz"
         self.z2_bond_sign = z2_bond_sign
+        self.z2_nematic_bond = z2_nematic_bond
         self.helical = helical
         self.remove_sites = None if RemovedSitesDisabled(remove_sites) else remove_sites
         self.nnn_hopping = 0.0
@@ -1281,7 +1299,7 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
                     "nnn_hopping": self.nnn_hopping, "circ_hopping": self.circ_hopping}
         elif self.model_type == model_type_Z2:
             assert particle_hole, "Z2 ansatz with pairing needs the particle-hole representation"
-            model_params = Z2MeanFieldModelOptimalQSL(self.z2_bond_sign, flux=flux)
+            model_params = Z2MeanFieldModelOptimalQSL(self.z2_bond_sign, flux=flux, nematic_bond=self.z2_nematic_bond)
             model_params["particle_hole"] = particle_hole
             return model_params
         raise ValueError("inrecognized model type")
@@ -1313,9 +1331,10 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
     def case_dir(self, main_results_dir, Lx, Ly, chi_max, flux, bc_MPS, gs_manifold_index, norm_magz, monopole_Q,
                  **suffix_kwargs):
         z2_bond_sign = self.z2_bond_sign if self.model_type == model_type_Z2 else None
+        z2_nematic_bond = self.z2_nematic_bond if self.model_type == model_type_Z2 else None
         return CreateGutzwillerCaseDir(main_results_dir, Lx, Ly, chi_max, flux, self.geometry, bc_MPS,
                                        gs_manifold_index, self.model_type, norm_magz, monopole_Q,
-                                       z2_bond_sign=z2_bond_sign, helical=self.helical,
+                                       z2_bond_sign=z2_bond_sign, z2_nematic_bond=z2_nematic_bond, helical=self.helical,
                                        remove_sites=self.remove_sites, nnn_hopping=self.nnn_hopping,
                                        circ_hopping=self.circ_hopping, **suffix_kwargs)
 
@@ -1794,10 +1813,13 @@ def XYJastrowTrotterSteps(v, trotter_res):
 
 def SpinonTriangularLatticeMeanFieldGutzwillerProjection(Ly, geometry, bc_MPS, gs_manifold_index, model_type,
                                                          z2_bond_sign=1, helical=False, remove_sites=None,
-                                                         nnn_hopping=0.0, circ_hopping=1.0, **kwargs):
+                                                         nnn_hopping=0.0, circ_hopping=1.0,
+                                                         z2_nematic_bond=Z2_NEMATIC_BOND_DEFAULT, **kwargs):
     """
         SpinonMeanFieldGutzwillerProjection of the triangular lattice ansatz of model_type.
         z2_bond_sign: sign of the bond amplitudes relative to mu, zeta in the Z2 ansatz (see Z2MeanFieldModel).
+        z2_nematic_bond: the NN direction (e1, e2 or e2-e1) with the special amplitudes of the nematic Z2 ansatz
+                         (Main.Z2_NEMATIC_BONDS); e2 goes around the YC cylinder.
         helical: the helical YC cylinder YCLy-1 (see helical_bc_shift), YC only, without monopole flux.
         remove_sites: spin sites removed from the finite cylinder (Main.ParseRemovedSites; "edges": the odd sector),
                       the mean field ansatz on the fermion lattice without both flavors of each.
@@ -1806,7 +1828,7 @@ def SpinonTriangularLatticeMeanFieldGutzwillerProjection(Ly, geometry, bc_MPS, g
                       NN bonds.
     """
     spec = TriangularGutzwillerSpec(geometry, model_type, z2_bond_sign, helical, remove_sites, nnn_hopping,
-                                    circ_hopping)
+                                    circ_hopping, z2_nematic_bond)
     SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, **kwargs)
 
 

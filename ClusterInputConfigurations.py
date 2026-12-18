@@ -141,15 +141,18 @@ gutzwiller_input_params = [
     ("iMPS_Lx_factor", int, 50),  # iMPS: the unit cell is cut from finite cylinders of iMPS_Lx_factor and one more
                                  # unit cells (both routes), Main.IMPS_LX_FACTOR_DEFAULT; _Lxfac_<n> in the dir name
                                  # when not 50
-    ("fact_max_sweeps", optional_int, None)  # factorized: maximal variational fit sweeps, None: 10 finite, 20
-                                             # infinite; _fsweeps_<n> in the dir name when set
+    ("fact_max_sweeps", optional_int, None),  # factorized: maximal variational fit sweeps, None: 10 finite, 20
+                                              # infinite; _fsweeps_<n> in the dir name when set
+    ("z2_nematic_bond", str, "e2")  # Z2 ansatz: the NN direction (e1, e2 or e2-e1) with the special amplitudes of the
+                                    # nematic Z2{0}A state (Main.Z2_NEMATIC_BONDS, e2 around the YC cylinder);
+                                    # _nem_<bond> in the dir name when not e2
 ]
 
 # the Kagome Gutzwiller run has the triangular parameters without the triangular geometry, ansatz choice, site
 # removal, hopping anisotropy, projection method, iMPS cylinder length and fit sweeps, in the same order
 triangular_only_gutzwiller_params = ("geometry", "model_type", "z2_bond_sign", "helical", "remove_sites",
                                      "circ_hopping", "gutz_method", "sector_chi_max", "iMPS_Lx_factor",
-                                     "fact_max_sweeps")
+                                     "fact_max_sweeps", "z2_nematic_bond")
 kagome_gutzwiller_input_params = [param for param in gutzwiller_input_params
                                   if param[0] not in triangular_only_gutzwiller_params]
 

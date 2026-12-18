@@ -62,6 +62,15 @@ meetings_dir = "C:/Users/yonli/Desktop/Thesis/Triangular J1J2/Meetings/"
 model_type_dirac = "Dirac"
 model_type_Z2 = "Z2"
 
+# the nematic axis of the Z2{0}A ansatz (Gutzwiller.GetZ2CouplingDictFromStrengths): the NN bond direction with the
+# special amplitudes (the (1,1) class of Iqbal et al., PRB 93, 144411), in the YC lattice basis a1 = (1, 0),
+# a2 = (1/2, sqrt(3)/2), and the NNN direction perpendicular to it, which carries the special NNN amplitudes (their
+# (1,-1) class). On the YC cylinder the e2 bonds go around it, e1 and e2 - e1 along it. e2 is the orientation of the
+# ansatz of Iqbal et al. with their a1, a2 mapped to e1, e2 - e1. The three are related by 60 degree rotations: the
+# same state on the 2D lattice, different states on the cylinder.
+Z2_NEMATIC_BONDS = {"e1": ((1, 0), (-1, 2)), "e2": ((0, 1), (-2, 1)), "e2-e1": ((-1, 1), (1, 1))}
+Z2_NEMATIC_BOND_DEFAULT = "e2"
+
 pauli_x = np.array([[0., 1.], [1., 0.]])
 pauli_y = np.array([[0., -1j], [1j, 0.]])
 pauli_z = np.array([[1., 0.0], [0.0, -1.0]])
@@ -219,8 +228,10 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
                           jastrow_nn_zz=0.0, jastrow_chi_max=None, jastrow_nn_xy=0.0, jastrow_trotter_res=None,
                           z2_bond_sign=None, virtual_parity=None, helical=False, remove_sites=None, nnn_hopping=0.0,
                           circ_hopping=1.0, gutz_method=None, sector_chi_max=None, iMPS_Lx_factor=None,
-                          fact_max_sweeps=None):
+                          fact_max_sweeps=None, z2_nematic_bond=None):
     # helical: the helical YC cylinder, YCLy-1 in the notation of He et al., PRX 7, 031020 (2017)
+    # z2_nematic_bond: nematic axis of the Z2 ansatz (Z2_NEMATIC_BONDS), _nem_<bond> after _bondsign when not the
+    #                  default; None: not a Z2 run (or the default)
     # nnn_hopping: NNN hopping of the Dirac pi flux ansatz, _tnnn_<nnn_hopping> at the end when nonzero
     # circ_hopping: hopping around the YC cylinder relative to the other NN bonds, _tcirc_<circ_hopping> at the end
     #               when not 1
@@ -249,6 +260,11 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
                                           virtual_parity=_VirtualParityForDirName(virtual_parity, bc_MPS))
     if z2_bond_sign is not None and int(z2_bond_sign) != 1:
         case_name += f"_bondsign_{int(z2_bond_sign)}"
+    if z2_nematic_bond is not None and str(z2_nematic_bond) != Z2_NEMATIC_BOND_DEFAULT:
+        assert str(z2_nematic_bond) in Z2_NEMATIC_BONDS, \
+            f"z2_nematic_bond {z2_nematic_bond} is not one of {list(Z2_NEMATIC_BONDS)}"
+        assert model_type == model_type_Z2, "z2_nematic_bond is for the Z2 ansatz"
+        case_name += f"_nem_{z2_nematic_bond}"
     if nnn_hopping is not None and float(nnn_hopping) != 0.0:
         case_name += f"_tnnn_{float(nnn_hopping)}"
     if circ_hopping is not None and float(circ_hopping) != 1.0:
@@ -1614,6 +1630,10 @@ def GutzwillerDMRGOverlaps(scanned_parameter_name, scanned_parameter_values, gut
                            gutz_gs_manifold_index, dmrg_chi_max, dmrg_max_sweeps, dmrg_conserve, model_type, norm_magz,
                            jastrow_nn_zz=0.0, jastrow_chi_max=None, jastrow_nn_xy=0.0, jastrow_trotter_res=None,
                            dmrg_mixer=None, virtual_parity=None, **kwargs):
+    if model_type == model_type_Z2:
+        raise NotImplementedError("the Gutzwiller - DMRG overlaps do not take z2_bond_sign and z2_nematic_bond: the "
+                                  "Gutzwiller dir name would be the one of bond sign 1 and nematic bond "
+                                  f"{Z2_NEMATIC_BOND_DEFAULT} whatever the Z2 run was")
     if scanned_parameter_name not in HAMILTONIAN_SCAN_PARAMS | GUTZWILLER_SCAN_PARAMS:
         raise ValueError(f"Scanning {scanned_parameter_name} is not supported")
     assert not IsBothVirtualParities(virtual_parity), "an overlap needs a single virtual parity, not 'both'"

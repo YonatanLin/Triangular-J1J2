@@ -596,6 +596,78 @@ def TestZ2MeanFieldSpectrum(sizes=((6, 6), (4, 8), (5, 4)), tol=1e-12):
     print("TestZ2MeanFieldSpectrum finished successfully")
 
 
+def TestZ2NematicBond(tol=1e-12):
+    """
+        The nematic axis option of the Z2{0}A ansatz (Main.Z2_NEMATIC_BONDS):
+            - the default (e2) is the bond assignment of Iqbal et al. as mapped before the option existed;
+            - each choice puts chi_(1,1), Delta_(1,1) on its NN direction and chi_(1,-1), Delta_(1,-1) on the NNN
+              direction perpendicular to it;
+            - the single particle spectrum of Z2MeanFieldModel equals the analytic one for each choice (YC torus);
+            - on the 2D lattice (L x L torus, mapped to itself by the 60 degree rotation) the three choices have the
+              same spectrum, on the cylinder (Ly = 6, long Lx) different ones;
+            - the dir name tag and the input checks.
+    """
+    from Gutzwiller import (Z2MeanFieldModel, Z2MeanFieldModelOptimalQSL, TriangularGutzwillerSpec)
+    from Main import Z2_NEMATIC_BONDS, model_type_Z2, model_type_dirac, GutzwillerCaseDirName
+
+    default = Z2MeanFieldModelOptimalQSL()
+    assert default["hoppings"] == {(1, 0): 1.0, (-1, 1): 1.0, (0, 1): -2.6, (1, 1): 0.25, (-1, 2): 0.25, (-2, 1): -0.1}
+    assert default["pairings"] == {(1, 0): 1.25, (-1, 1): 1.25, (0, 1): 1.5, (1, 1): 0.0, (-1, 2): 0.0, (-2, 1): 0.05}
+
+    def physical(dr):
+        return np.array([dr[0] + 0.5 * dr[1], sqrt(3) / 2 * dr[1]])
+
+    for bond, (special_nn, special_nnn) in Z2_NEMATIC_BONDS.items():
+        assert abs(np.dot(physical(special_nn), physical(special_nnn))) < tol
+        params = Z2MeanFieldModelOptimalQSL(nematic_bond=bond)
+        for dr in default["hoppings"]:
+            is_nn = np.isclose(np.linalg.norm(physical(dr)), 1.0)
+            special = dr == (special_nn if is_nn else special_nnn)
+            expected_bond = ((0, 1) if is_nn else (-2, 1)) if special else ((1, 0) if is_nn else (1, 1))
+            for amplitudes in ("hoppings", "pairings"):
+                assert params[amplitudes][dr] == default[amplitudes][expected_bond], (bond, dr, amplitudes)
+
+    for Lx, Ly in ((6, 6), (4, 6)):
+        lat = BuildTriangularLattice(Lx, Ly, FermionSite(conserve="N"), "finite", bc=("periodic", "periodic"),
+                                     spinfull_fermions=True)
+        for bond in Z2_NEMATIC_BONDS:
+            for flux in (0, 1):
+                model_params = Z2MeanFieldModelOptimalQSL(flux=flux, nematic_bond=bond)
+                model_params["lattice"] = lat
+                H = CreateHamiltonianMatrixFromCouplingsList(Z2MeanFieldModel(model_params), lat.N_sites,
+                                                             dtype=np.complex128)
+                e_analytic = Z2BdGSpectrumAnalytic(Z2MeanFieldModelOptimalQSL(nematic_bond=bond), Lx, Ly, flux)
+                assert np.max(np.abs(np.linalg.eigvalsh(H) - e_analytic)) < tol, (Lx, Ly, bond, flux)
+
+    spectra_2d = [Z2BdGSpectrumAnalytic(Z2MeanFieldModelOptimalQSL(nematic_bond=bond), 24, 24)
+                  for bond in Z2_NEMATIC_BONDS]
+    assert all(np.max(np.abs(e - spectra_2d[0])) < 1e-10 for e in spectra_2d), \
+        "the three nematic axes should have the same 2D spectrum"
+    spectra_cyl = {bond: Z2BdGSpectrumAnalytic(Z2MeanFieldModelOptimalQSL(nematic_bond=bond), 120, 6)
+                   for bond in Z2_NEMATIC_BONDS}
+    for bond, e in spectra_cyl.items():
+        print(f"nematic bond {bond}: YC6 mean field gap 2 min|E_k| = {2 * np.min(np.abs(e)):.4f}")
+    # e1 and e2 - e1 are mirror images under the reflection about the e2 axis (around the cylinder), which maps the
+    # cylinder to itself (Ly divides Lx): the same spectrum. e2, the special bond around the cylinder, differs.
+    assert np.max(np.abs(spectra_cyl["e1"] - spectra_cyl["e2-e1"])) < 1e-10
+    assert np.max(np.abs(spectra_cyl["e2"] - spectra_cyl["e1"])) > 1e-2
+
+    base = ("r/", 24, 6, 1000, 0.0, "YC", "finite", 0, model_type_Z2, 0.0, 0)
+    assert GutzwillerCaseDirName(*base) == GutzwillerCaseDirName(*base, z2_nematic_bond="e2")
+    assert GutzwillerCaseDirName(*base, z2_nematic_bond="e2-e1") == \
+        GutzwillerCaseDirName(*base)[:-1] + "_nem_e2-e1/"
+    assert TriangularGutzwillerSpec("YC", model_type_Z2, z2_nematic_bond="e1").case_dir(
+        "r/", 24, 6, 1000, 0.0, "finite", 0, 0.0, 0).endswith("_nem_e1/")
+    for bad_args in (("YC", model_type_Z2, 1, False, None, 0.0, 1.0, "e3"),
+                     ("YC", model_type_dirac, 1, False, None, 0.0, 1.0, "e1")):
+        try:
+            TriangularGutzwillerSpec(*bad_args)
+        except AssertionError:
+            continue
+        raise AssertionError(f"TriangularGutzwillerSpec{bad_args} should be rejected")
+    print("TestZ2NematicBond finished successfully")
+
+
 def ProjectedZ2MPS(Lx, Ly, bc_MPS, flux=0, bond_sign=1, chi_max=1000, virtual_parity=0, svd_min=None):
     """
         The Gutzwiller projected Z2{0}A state of the Gutzwiller pipeline (SpinonMeanFieldGutzwillerProjection, without
@@ -895,6 +967,7 @@ if __name__ == "__main__":
     TestPiFluxNNNBlochSpectrum()
     TestPiFluxCircumferenceAnisotropy()
     TestZ2MeanFieldSpectrum()
+    TestZ2NematicBond()
     TestZ2ProjectedStateSymmetries()
     TestHelicalCylinder()
     TestHelicalProjectionTranslation()

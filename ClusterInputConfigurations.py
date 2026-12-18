@@ -84,6 +84,7 @@ flux_dmrg_input_params = [
     ("bc_MPS", str),
     ("geometry", str),
     ("initial_psi_dir", str),  # the converged zero flux DMRG run (its psi_gs.pkl)
+    ("init_name", str),  # a short name of the initial state, _init_<init_name> in the run directory name
     ("J2", float),
     ("chi_max", int),
     ("Delz", float, 1.0),

@@ -416,10 +416,12 @@ def test_cluster_input_round_trip(tmp_path, monkeypatch):
     queue = [name.strip() for name in re.search(r"^queue (.*) from", sub, re.M).group(1).split(",")]
     assert queue == [p[0] for p in flux_dmrg_input_params] + ["case_folder_name"]
     case = dict(zip(queue, values, strict=True))
-    assert case["case_folder_name"] == ("FluxInsertion_test/Lx_2_Ly_6_bc_pp_YC/infinite_J2_0.125_Delz_1.0_chi_3000_"
-                                        "dflux_0.1_init_infinite_init_stripe60_conserve_1_J2_0.125_chi_3000_"
-                                        "maxsweeps_30_mix_0/")
-    assert (tmp_path / case["case_folder_name"]).is_dir()
+    # Delz and flux_step at their defaults: not in the name
+    assert case["case_folder_name"] == ("FluxInsertion_test/Lx_2_Ly_6_bc_pp_YC/"
+                                        "infinite_init_stripe60_chi3000_J2_0.125_chi_3000/")
+    # the path of the initial state in the run directory
+    assert ((tmp_path / case["case_folder_name"] / FI.INITIAL_PSI_DIR_FILE).read_text().strip() ==
+            case["initial_psi_dir"])
 
     arguments = re.search(r"^arguments = (.*)$", sub, re.M).group(1)
     argv = shlex.split(re.sub(r"\$\((\w+)\)", lambda m: case[m.group(1)], arguments))
@@ -431,6 +433,7 @@ def test_cluster_input_round_trip(tmp_path, monkeypatch):
     assert received["bc_MPS"] == "infinite" and received["geometry"] == "YC"
     assert received["initial_psi_dir"].endswith(
         "/TriangularJ1J2DMRG_10_30/Lx_2_Ly_6_bc_pp_YC/infinite_init_stripe60_conserve_1_J2_0.125_chi_3000_maxsweeps_30_mix_0/")
+    assert received["init_name"] == "stripe60_chi3000"
     assert received["J2"] == 0.125 and received["chi_max"] == 3000 and received["Delz"] == 1.0
     assert received["flux_max"] == 2.0 and received["flux_step"] == 0.1 and received["max_sweeps"] == 5
     # the defaults of the parameters left out of the input file
@@ -440,3 +443,21 @@ def test_cluster_input_round_trip(tmp_path, monkeypatch):
     import inspect
     signature = inspect.signature(FI.FluxInsertionJ1J2DMRG)
     assert all(name in signature.parameters for name in received if name not in ("geometry",))
+
+
+def test_case_dir_name_has_delz_and_dflux_only_when_not_default(tmp_path):
+    """ _Delz_ and _dflux_ in the run directory name only when not 1.0 and 0.1, as strings from the input file too """
+    def name(**kw):
+        args = dict(Delz="1.0", flux_step="0.1")
+        args.update(kw)
+        return FI.CreateTriangularFluxCaseDir(str(tmp_path) + "/", "2", "6", ["periodic", "periodic"], "infinite",
+                                              "YC", "/some/initial/run/", "neel", "0.125", "3000", **args)
+
+    base = str(tmp_path) + "/Lx_2_Ly_6_bc_pp_YC/infinite_init_neel_J2_0.125"
+    assert name() == base + "_chi_3000/"
+    assert name(Delz=1.0, flux_step=0.1) == base + "_chi_3000/"
+    assert name(Delz="2.0") == base + "_Delz_2.0_chi_3000/"
+    assert name(flux_step="0.05") == base + "_chi_3000_dflux_0.05/"
+    assert name(Delz="0.5", flux_step="0.2") == base + "_Delz_0.5_chi_3000_dflux_0.2/"
+    assert (tmp_path / "Lx_2_Ly_6_bc_pp_YC/infinite_init_neel_J2_0.125_chi_3000" /
+            FI.INITIAL_PSI_DIR_FILE).read_text() == "/some/initial/run/\n"

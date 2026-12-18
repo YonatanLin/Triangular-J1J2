@@ -17,6 +17,7 @@ FluxInsertionJ1J2DMRG writes into its results directory:
                           which a run in the same directory resumes
     flux_<flux>pi/        the correlations (J1J2CorrelationsOutput), entanglement spectrum and, for an iMPS, the
                           transfer matrix spectrum at each accepted flux
+and, on the cluster, CreateTriangularFluxInput.py writes initial_psi_dir.txt, the path of the initial state.
 """
 import copy
 import csv
@@ -35,7 +36,7 @@ from tenpy.tools.misc import TenpyInconsistencyError
 
 from Main import (GenerateJ1J2SpinModel, TriangularDMRGSpec, KagomeDMRGSpec, CorrelationsLattice,
                   J1J2CorrelationsOutput, PlotLattice, CheckU1SymmetricMPS, TriangularGeometryDirName, glob_results_dir,
-                  local)
+                  local, DEFAULT_DELZ, IsDefaultDelz)
 from ResultsIO import LoadPsi
 from WaveFunctionProperties import CalculateSpinSpinCorrelationComponents
 
@@ -45,6 +46,7 @@ FLUX_REJECTED_FILE = "flux_rejected.csv"
 FLUX_STATUS_FILE = "flux_status.txt"
 CHECKPOINT_FILE = "flux_checkpoint.pkl"
 CHECKPOINT_PREV_FILE = "flux_checkpoint_prev.pkl"
+INITIAL_PSI_DIR_FILE = "initial_psi_dir.txt"
 
 FLUX_SCAN_COLUMNS = ["index", "flux", "flux_step", "E", "S_cut", "S_max", "max_chi", "max_trunc_err", "sweeps",
                      "converged", "Delta_E", "Delta_S", "fidelity", "infidelity_per_step2", "minus_log_lambda_Sz0", "minus_log_lambda_Sz1",
@@ -55,6 +57,7 @@ FLUX_SCAN_COLUMNS = ["index", "flux", "flux_step", "E", "S_cut", "S_max", "max_c
 PHYSICAL_PARAMS = ("lattice", "geometry", "Lx", "Ly", "bc", "bc_MPS", "conserve", "J2", "Delz", "initial_psi_dir")
 
 FLUX_TOL = 1e-10
+FLUX_STEP_DEFAULT = 0.1  # flux_step (units of pi), left out of the run directory name
 
 # exceptions of the DMRG of a flux step that reject the step (and refine it) instead of stopping the run: tenpy's
 # consistency checks (e.g. the truncation error above max_trunc_err) and an SVD that did not converge
@@ -241,28 +244,38 @@ def LoadCheckpoint(results_dir):
     return None
 
 
-def FluxInsertionCaseDirName(spec, Lx, Ly, bc, bc_MPS, J2, Delz, chi_max, flux_step, initial_psi_dir):
-    """ (geometry dir, params dir) of a flux insertion: <bc_MPS>_J2_<J2>_Delz_<Delz>_chi_<chi>_dflux_<step>_init_<the
-        directory name of initial_psi_dir>/ """
+def FluxInsertionCaseDirName(spec, Lx, Ly, bc, bc_MPS, init_name, J2, Delz, chi_max, flux_step):
+    """ (geometry dir, params dir) of a flux insertion, as the DMRG case directories:
+        <bc_MPS>_init_<init_name>_J2_<J2>[_Delz_<Delz>]_chi_<chi_max>[_dflux_<flux_step>]/, Delz and flux_step only
+        when not the defaults (DEFAULT_DELZ, FLUX_STEP_DEFAULT). init_name: a short name of the initial state, given by
+        hand (its path is in INITIAL_PSI_DIR_FILE of the directory, CreateTriangularFluxCaseDir). """
     geometry_dir = (TriangularGeometryDirName(Lx, Ly, bc, spec.geometry) if isinstance(spec, TriangularDMRGSpec)
                     else f"Kagome_Lx_{Lx}_Ly_{Ly}/")
-    init_name = Path(str(initial_psi_dir).rstrip("/\\")).name
-    return geometry_dir, f"{bc_MPS}_J2_{J2}_Delz_{Delz}_chi_{chi_max}_dflux_{flux_step}_init_{init_name}/"
+    params_dir = f"{bc_MPS}_init_{init_name}_J2_{J2}"
+    if not IsDefaultDelz(Delz):
+        params_dir += f"_Delz_{Delz}"
+    params_dir += f"_chi_{chi_max}"
+    if abs(float(flux_step) - FLUX_STEP_DEFAULT) > FLUX_TOL:
+        params_dir += f"_dflux_{flux_step}"
+    return geometry_dir, params_dir + "/"
 
 
-def FluxInsertionResultsDir(spec, Lx, Ly, bc, bc_MPS, J2, Delz, chi_max, flux_step, initial_psi_dir):
+def FluxInsertionResultsDir(spec, Lx, Ly, bc, bc_MPS, init_name, J2, Delz, chi_max, flux_step):
     """ the local results directory of the flux insertion (on the cluster the run directory, ./) """
     return (glob_results_dir + spec.local_results_dir_name + "FluxInsertion/" +
-            "".join(FluxInsertionCaseDirName(spec, Lx, Ly, bc, bc_MPS, J2, Delz, chi_max, flux_step, initial_psi_dir)))
+            "".join(FluxInsertionCaseDirName(spec, Lx, Ly, bc, bc_MPS, init_name, J2, Delz, chi_max, flux_step)))
 
 
-def CreateTriangularFluxCaseDir(main_results_dir, Lx, Ly, bc, bc_MPS, geometry, initial_psi_dir, J2, chi_max,
-                                Delz=1.0, flux_step=0.1, **_):
+def CreateTriangularFluxCaseDir(main_results_dir, Lx, Ly, bc, bc_MPS, geometry, initial_psi_dir, init_name, J2,
+                                chi_max, Delz=DEFAULT_DELZ, flux_step=FLUX_STEP_DEFAULT, **_):
     """ the cluster run directory of a triangular flux insertion, main_results_dir + FluxInsertionCaseDirName, created
-        (CreateTriangularFluxInput.py); the other run parameters are not in the name """
+        (CreateTriangularFluxInput.py) with the path of the initial state in its INITIAL_PSI_DIR_FILE; the other run
+        parameters are not in the name """
     results_dir = main_results_dir + "".join(FluxInsertionCaseDirName(
-        TriangularDMRGSpec(geometry), Lx, Ly, bc, bc_MPS, J2, Delz, chi_max, flux_step, initial_psi_dir))
+        TriangularDMRGSpec(geometry), Lx, Ly, bc, bc_MPS, init_name, J2, Delz, chi_max, flux_step))
     Path(results_dir).mkdir(parents=True, exist_ok=True)
+    with open(results_dir + INITIAL_PSI_DIR_FILE, "w") as f:
+        f.write(str(initial_psi_dir) + "\n")
     return results_dir
 
 
@@ -374,8 +387,8 @@ def FluxGrid(flux_start, flux_max, flux_step):
     return [f for f in grid if f > flux_start + FLUX_TOL]
 
 
-def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, J2=0.0, Delz=1.0, conserve=True, chi_max=None,
-                          flux_max=2.0, flux_step=0.1, max_sweeps=5, min_sweeps=2, max_E_err=1.0e-8,
+def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=None, J2=0.0, Delz=DEFAULT_DELZ,
+                          conserve=True, chi_max=None, flux_max=2.0, flux_step=FLUX_STEP_DEFAULT, max_sweeps=5, min_sweeps=2, max_E_err=1.0e-8,
                           max_S_err=1.0e-5, svd_min=1.0e-7, max_sweeps_start=20, start_env_restart=10,
                           min_fidelity=0.95, min_start_fidelity=0.999, max_infidelity_ratio=10.0, infidelity_floor=1.0e-4, max_refinements=3,
                           n_tm_eigs=10, save_correlations=True, results_dir=None, initial_psi_fname=None):
@@ -407,6 +420,9 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, J2=0.0, Del
         a smaller flux_step or more max_sweeps after AdiabaticityLost, or a larger flux_max). Its environments are
         rebuilt and verified as the start.
         results_dir: None for ./ on the cluster, FluxInsertionResultsDir locally.
+        init_name: the short name of the initial state in the run directory name (FluxInsertionCaseDirName); only the
+                   local results directory uses it (on the cluster CreateTriangularFluxInput.py names the directory);
+                   None: the directory name of initial_psi_dir.
         Returns the flux scan (ReadFluxScan).
     """
     if isinstance(bc, str):
@@ -416,8 +432,10 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, J2=0.0, Del
     if chi_max is None:
         raise ValueError("the flux insertion needs chi_max")
     if results_dir is None:
-        results_dir = "./" if not local else FluxInsertionResultsDir(spec, Lx, Ly, bc, bc_MPS, J2, Delz, chi_max,
-                                                                     flux_step, initial_psi_dir)
+        if init_name is None:
+            init_name = Path(str(initial_psi_dir).rstrip("/\\")).name
+        results_dir = "./" if not local else FluxInsertionResultsDir(spec, Lx, Ly, bc, bc_MPS, init_name, J2, Delz,
+                                                                     chi_max, flux_step)
     Path(results_dir).mkdir(parents=True, exist_ok=True)
 
     params = _RunParams(spec, Lx, Ly, bc, bc_MPS, conserve, J2, Delz, initial_psi_dir, chi_max=chi_max,

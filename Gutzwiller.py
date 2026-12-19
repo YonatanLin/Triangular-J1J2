@@ -740,8 +740,14 @@ class Z2MeanFieldModel(MeanFieldSpinonModel):
         flux (in units of pi, 0 or 1) is threaded through the cylinder: flux=1 makes the spinons antiperiodic around
         the circumference (hoppings and pairings crossing the y boundary change sign), i.e. a vison through the
         cylinder, the other topological sector. A Z2 ansatz only allows the Z2 fluxes 0 and pi.
+        nematic_bond (optional, default Z2_NEMATIC_BOND_DEFAULT): the nematic axis the hoppings and pairings were built
+        with (GetZ2CouplingDictFromStrengths), kept as self.nematic_bond: for e1 and e2 - e1 the open ends of the
+        cylinder cut the special bonds, which leaves zero energy edge modes (Z2EdgeModesCorrelationMatrix).
     """
     def init_terms(self, model_params):
+        self.nematic_bond = str(model_params.get("nematic_bond", Z2_NEMATIC_BOND_DEFAULT))
+        assert self.nematic_bond in Z2_NEMATIC_BONDS, \
+            f"nematic_bond {self.nematic_bond} is not one of {list(Z2_NEMATIC_BONDS)}"
         mu = model_params["mu"] # chemical potential
         zeta = model_params["zeta"] # onsite pairing
         hoppings = model_params["hoppings"] # dict with hopping per direction
@@ -869,7 +875,8 @@ def Z2MeanFieldModelOptimalQSL(bond_sign=1, flux=0, nematic_bond=Z2_NEMATIC_BOND
     nnn_21_pairing = 0.0
     nnn_1m1_pairing = 0.05
 
-    model_params = {"mu": mu, "zeta": zeta, "init_H_MPO": False, "bond_sign": bond_sign, "flux": flux}
+    model_params = {"mu": mu, "zeta": zeta, "init_H_MPO": False, "bond_sign": bond_sign, "flux": flux,
+                    "nematic_bond": nematic_bond}
     model_params["hoppings"] = GetZ2CouplingDictFromStrengths(nn_10_hopping, nn_11_hopping, nnn_21_hopping,
                                                               nnn_1m1_hopping, nematic_bond)
     model_params["pairings"] = GetZ2CouplingDictFromStrengths(nn_10_pairing, nn_11_pairing, nnn_21_pairing,
@@ -1069,6 +1076,59 @@ def HalfFilledSpinBlocksCorrelationMatrix(H, gap_tol):
     return C
 
 
+def Z2EdgeModesCorrelationMatrix(e, v, psi_support_per_spin, zero_energy_tol, side_tol=0.01, tau_y_tol=1e-6):
+    """
+        Correlation matrix C_ij = <c_j^dag c_i> (as slater.correlation_matrix) at half filling of the particle-hole
+        representation H (eigenpairs e, v) of a Z2 ansatz on an open cylinder whose 4 zero modes are edge modes, two at
+        each end: the negative energy orbitals and two of the zero modes are filled, as the Dirac zero modes by
+        psi_support_per_spin (getZeroModesDict, GetEigenvectorsForCorrelationMatrixArbitraryOccupation): the "up" and
+        the "down" zero mode on the side psi_support_per_spin[spin] is left empty, the one on the other side filled.
+        The pairing mixes the up spinons and the down holes, so the zero modes have no spin block. Each end's two zero
+        modes are eigenstates of the Nambu pseudospin tau_y = sigma_y on the (up spinon, down hole) pair of each site,
+        with tau_y = +1 ("up") and -1 ("down"), in the Dirac case tau_z (the spin block) instead. The sides are by the
+        MPS index halves, as isEdgeMode.
+        gs_manifold_index 0 (3) fills both zero modes of the right (left) end, a real C; 1 and 2 one at each end.
+    """
+    n = e.shape[0]
+    assert (n % 2 == 0)
+    zero = np.abs(e) < zero_energy_tol
+    assert np.sum(zero) == 4, f"expected 4 edge zero modes, got {np.sum(zero)}"
+    assert np.sum(e < -zero_energy_tol) == n // 2 - 2, "the spectrum should be symmetric about zero"
+    V0 = v[:, zero]
+
+    # split the zero modes by the side of the cylinder: the weight on the left half of the MPS, 1 or 0
+    left = (np.arange(n) < n // 2).astype(float)
+    w_left, U = eigh(HT(V0) @ (left[:, None] * V0))
+    assert np.all(np.abs(w_left - np.array([0, 0, 1, 1])) < side_tol), \
+        f"the zero modes should be edge modes, two at each end: left half weights {w_left}"
+    zero_modes_per_side = {"R": V0 @ U[:, 0:2], "L": V0 @ U[:, 2:4]}
+
+    def apply_tau_y(V):
+        """ sigma_y on the (up spinon, down hole) pair (2 i, 2 i + 1) of each site """
+        tau_y_V = np.empty_like(V, dtype=np.complex128)
+        tau_y_V[0::2] = -1j * V[1::2]
+        tau_y_V[1::2] = 1j * V[0::2]
+        return tau_y_V
+
+    other_side = {"L": "R", "R": "L"}
+    filled = []
+    for side, V_side in zero_modes_per_side.items():
+        t, U_side = eigh(HT(V_side) @ apply_tau_y(V_side))
+        assert np.all(np.abs(t - np.array([-1, 1])) < tau_y_tol), \
+            f"the {side} edge zero modes should have tau_y = -1, +1, got {t}"
+        modes = {"down": V_side @ U_side[:, 0], "up": V_side @ U_side[:, 1]}
+        for spin in ["up", "down"]:
+            if side == other_side[psi_support_per_spin[spin]]:
+                filled.append(modes[spin])
+
+    assert len(filled) == 2
+    v_occ = np.concatenate([v[:, e < -zero_energy_tol], np.array(filled).T], axis=1)
+    C = v_occ @ HT(v_occ)
+    if np.allclose(C.imag, 0.0, rtol=0, atol=1e-14):
+        C = C.real  # eliminate zero imaginary parts
+    return C
+
+
 def CalculateExactCMatrixForMeanFieldModel(model, model_type, gs_manifold_index, particle_hole, zero_energy_tol=1e-9,
                                            plot_lattice=False, abs_magz=0, results_dir=None, debug=False):
     """
@@ -1113,7 +1173,16 @@ def CalculateExactCMatrixForMeanFieldModel(model, model_type, gs_manifold_index,
     print(f"number of zero modes in pi flux model: {num_zero_modes}")
     zero_modes = num_zero_modes > 0
     if model_type == model_type_Z2:
-        assert not zero_modes, "shouldn't have zero modes in the Z2 gapped ansatz"
+        if getattr(model, "nematic_bond", Z2_NEMATIC_BOND_DEFAULT) == Z2_NEMATIC_BOND_DEFAULT:
+            assert not zero_modes, "shouldn't have zero modes in the Z2 gapped ansatz"
+        else:
+            # the special bonds of e1 / e2 - e1 run along the cylinder, its open ends leave zero energy edge modes
+            # (in the ky channels between the projections of the Dirac nodes of the 2D spectrum, while e.g. the YC6
+            # bulk is gapped), filled as the Dirac zero modes by gs_manifold_index (Z2EdgeModesCorrelationMatrix).
+            # Only the 4 modes of one family: on long chains (Lx ~ 320 for YC6) a second family drops below the
+            # tolerance too, which is refused
+            assert num_zero_modes in [0, 4], \
+                f"expected the 4 edge zero modes of the nematic {model.nematic_bond} Z2 ansatz, got {num_zero_modes}"
     if not (zero_modes and not finite_magz):
         # gs_manifold_index only picks the zero modes occupation (getZeroModesDict, used below), so without it a
         # nonzero index would silently give the gs_manifold_index = 0 state under another case dir name
@@ -1173,8 +1242,11 @@ def CalculateExactCMatrixForMeanFieldModel(model, model_type, gs_manifold_index,
 
     if (zero_modes and not finite_magz): #need to carefully determine zero modes occupation
         psi_support_per_spin = getZeroModesDict(gs_manifold_index)
-        C, _ = CorrelationMatrixArbitraryOccupation(H, N_filling, psi_support_per_spin, zero_energy_tol,
-                                                    num_zero_modes)
+        if model_type == model_type_Z2:
+            C = Z2EdgeModesCorrelationMatrix(e, v, psi_support_per_spin, zero_energy_tol)
+        else:
+            C, _ = CorrelationMatrixArbitraryOccupation(H, N_filling, psi_support_per_spin, zero_energy_tol,
+                                                        num_zero_modes)
     else:
         if N_filling < e.shape[0]:
             assert(abs(e[N_filling] - e[N_filling - 1]) > zero_energy_tol), \

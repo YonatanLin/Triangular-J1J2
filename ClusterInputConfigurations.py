@@ -144,16 +144,20 @@ gutzwiller_input_params = [
                                  # when not 50
     ("fact_max_sweeps", optional_int, None),  # factorized: maximal variational fit sweeps, None: 10 finite, 20
                                               # infinite; _fsweeps_<n> in the dir name when set
-    ("z2_nematic_bond", str, "e2")  # Z2 ansatz: the NN direction (e1, e2 or e2-e1) with the special amplitudes of the
+    ("z2_nematic_bond", str, "e2"),  # Z2 ansatz: the NN direction (e1, e2 or e2-e1) with the special amplitudes of the
                                     # nematic Z2{0}A state (Main.Z2_NEMATIC_BONDS, e2 around the YC cylinder);
                                     # _nem_<bond> in the dir name when not e2
+    ("nnn_pairing", float, 0.0),  # Z2{pi}B ansatz (model_type Z2piB): the NNN singlet pairing Delta^NNN on top of the
+                                  # Dirac pi flux hoppings; _dnnn_<nnn_pairing> in the dir name of every Z2piB run
+    ("onsite_pairing", float, 0.0)  # Z2{pi}A ansatz (model_type Z2piA): the on-site singlet pairing zeta on top of the
+                                    # Dirac pi flux hoppings; _zeta_<onsite_pairing> in the dir name of every Z2piA run
 ]
 
 # the Kagome Gutzwiller run has the triangular parameters without the triangular geometry, ansatz choice, site
 # removal, hopping anisotropy, projection method, iMPS cylinder length and fit sweeps, in the same order
 triangular_only_gutzwiller_params = ("geometry", "model_type", "z2_bond_sign", "helical", "remove_sites",
                                      "circ_hopping", "gutz_method", "sector_chi_max", "iMPS_Lx_factor",
-                                     "fact_max_sweeps", "z2_nematic_bond")
+                                     "fact_max_sweeps", "z2_nematic_bond", "nnn_pairing", "onsite_pairing")
 kagome_gutzwiller_input_params = [param for param in gutzwiller_input_params
                                   if param[0] not in triangular_only_gutzwiller_params]
 

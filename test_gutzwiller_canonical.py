@@ -24,6 +24,10 @@ INFINITE = dict(bc_MPS="infinite", Lx=2, chi_max=16)
 CASES = {
     "temfpy_finite": dict(FINITE),
     "temfpy_finite_Z2": dict(FINITE, model_type="Z2"),
+    "temfpy_finite_Z2piB": dict(FINITE, model_type="Z2piB", nnn_pairing=0.3),
+    "temfpy_infinite_Z2piB": dict(INFINITE, model_type="Z2piB", nnn_pairing=0.3, virtual_parity=1),
+    "temfpy_finite_Z2piA": dict(FINITE, model_type="Z2piA", onsite_pairing=0.3),
+    "temfpy_infinite_Z2piA": dict(INFINITE, model_type="Z2piA", onsite_pairing=0.3, virtual_parity=1),
     "temfpy_infinite_vpar0": dict(INFINITE, virtual_parity=0),
     "temfpy_infinite_vpar1": dict(INFINITE, virtual_parity=1),
     "factorized_finite": dict(FINITE, gutz_method="factorized"),

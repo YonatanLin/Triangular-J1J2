@@ -136,6 +136,9 @@ gutzwiller_input_params = [
                                            # removed on each open edge, the odd sector (see Main.ParseRemovedSites)
     ("circ_hopping", float, 1.0),  # Dirac pi flux ansatz: hopping around the YC cylinder (e2 bonds) relative to the
                                    # other NN bonds
+    ("nnn_hopping", float, 0.0),  # Dirac pi flux ansatz (U(1) only): the nematic NNN hopping on the e1 + e2 and
+                                  # 2 e2 - e1 bonds (Gutzwiller.MonopoleCondensatePiFluxModel.AddNNNHopping);
+                                  # _tnnn_<nnn_hopping> in the dir name when nonzero
     ("gutz_method", str, "temfpy"),  # temfpy: abrikosov_ph of the interleaved Slater MPS (bond dimension chi_max);
                                      # factorized: per spin sector Slater (i)MPS, variational fit to chi_max
                                      # (Gutzwiller.FactorizedGutzwillerProjection / ...Infinite; spin symmetric, no
@@ -166,7 +169,7 @@ gutzwiller_input_params = [
 # removal, hopping anisotropy, projection method, iMPS cylinder length, fit sweeps and fit initial guess, in the same
 # order
 triangular_only_gutzwiller_params = ("geometry", "model_type", "z2_bond_sign", "helical", "remove_sites",
-                                     "circ_hopping", "gutz_method", "sector_chi_max", "iMPS_Lx_factor",
+                                     "circ_hopping", "nnn_hopping", "gutz_method", "sector_chi_max", "iMPS_Lx_factor",
                                      "fact_max_sweeps", "z2_nematic_bond", "nnn_pairing", "onsite_pairing",
                                      "fact_guess_Lx", "fact_guess_sector_chi", "fact_guess_chi")
 kagome_gutzwiller_input_params = [param for param in gutzwiller_input_params

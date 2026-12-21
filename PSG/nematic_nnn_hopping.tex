@@ -1,0 +1,131 @@
+\documentclass[10pt]{article}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,tikz}
+\usetikzlibrary{arrows.meta}
+\newcommand{\eone}{e_1}
+\newcommand{\etwo}{e_2}
+\title{Nematic NNN hopping of the Dirac $\pi$-flux ansatz on the YC cylinder}
+\author{PSG derivation, \texttt{Code/PSG/nematic\_psg.py}}
+\date{}
+\begin{document}
+\maketitle
+
+\paragraph{Result.}
+The YC cylinder keeps exactly the symmetry group of Lu's nematic descendants. In the gauge of
+\texttt{MonopoleCondensatePiFluxModel}, the most general real hopping ansatz with up to NNN amplitudes allowed by that
+group is
+\begin{equation}
+\begin{aligned}
+t_{(x,y),(x+1,y)} &= a, & t_{(x,y),(x,y+1)} &= b\,\sigma(x), & t_{(x,y),(x-1,y+1)} &= -a\,\sigma(x),\\
+t_{(x,y),(x+1,y+1)} &= (-1)^x c, & t_{(x,y),(x-1,y+2)} &= -c, & t_{(x,y),(x-2,y+1)} &= 0,
+\end{aligned}
+\label{eq:result}
+\end{equation}
+with $\sigma(x)=(-1)^{x+1}$ and three free real amplitudes $a,b,c$. Here $b/a$ is the existing \texttt{circ\_hopping}, and
+$c$ is the new nematic NNN hopping. It lives on the two NNN directions $\eone+\etwo$ and $2\etwo-\eone$, which the
+cylinder mirror exchanges, and vanishes on $\etwo-2\eone$. This is Lu's nematic No.~12 (the nematic U(1) Dirac state):
+all amplitudes are hoppings, so it is gapless and the factorized Gutzwiller route applies. With $C_6$ restored, $c=0$:
+the $\pi$-flux state has no symmetric NNN hopping.
+
+\begin{figure}[h]
+\centering
+\input{figure_pattern.tex}
+\caption{The gauge of Eq.~\eqref{eq:result}. NN bonds: thick $t<0$, thin $t>0$ (at $a,b>0$). NNN bonds from one even
+and one odd column: red $+c$, blue $-c$, dotted: forbidden ($\etwo-2\eone$, perpendicular to the circumference
+$\etwo$). Arrows point from $i$ to $j$ in $t_{ij}$.}
+\end{figure}
+
+\section{Setting}
+Sites are $r=x\,a_1+y\,a_2$ with $a_1=(1,0)$ and $a_2=(\tfrac12,\tfrac{\sqrt3}{2})$. On YC, $\etwo=a_2$ goes around the
+cylinder. The NN bonds are $\eone=(1,0)$, $\etwo=(0,1)$ and $\etwo-\eone=(-1,1)$; the NNN bonds are $\eone+\etwo=(1,1)$,
+$2\etwo-\eone=(-1,2)$ and $\etwo-2\eone=(-2,1)$. The ansatz is $H=\sum_{ij\sigma}t_{ij}f^\dagger_{i\sigma}f_{j\sigma}$
+with real $t$, a U(1) state. The Wilson loops of the NN triangles are
+$W(\triangle)=t_{ij}t_{jk}t_{ki}=a^2b$ for up and $-a^2b$ for down triangles; the rhombus carries $-a^2b^2$ ($\pi$ flux).
+
+\paragraph{Symmetry.} The YC cylinder keeps the translations $T_{1,2}$, the mirror
+$\sigma_c:(x,y)\mapsto(-x,x+y)$, whose axis is along $\etwo$ ($\eone\leftrightarrow\etwo-\eone$, $\etwo$ fixed), the
+inversion $I:(x,y)\mapsto(-x,-y)$, and $R=\sigma_c I$. It breaks $C_6:(x,y)\mapsto(-y,x+y)$. This is exactly the
+group of Lu's nematic descendants ($\sigma$, $R=\sigma C_6^3$, $I=C_6^3$; Sec.~II~C of PRB \textbf{93}, 165113), with
+his $\sigma$ axis along the circumference.
+
+\section{PSG condition in our gauge}
+For a real U(1) ansatz, $g$ is a symmetry iff there are site signs $s^g_i$ and a global $\epsilon_g=\pm1$ (the
+particle-hole gauge transformation $i\tau^2$, which flips all hoppings) with
+\begin{equation}
+t_{g(i)\,g(j)}=\epsilon_g\,s^g_i s^g_j\,t_{ij}.
+\label{eq:psg}
+\end{equation}
+The NN hoppings fix $s^g$ and $\epsilon_g$: $\epsilon=+1$ for $T_{1,2}$ and $\epsilon=-1$ for $\sigma_c$, $I$ and $C_6$, which
+exchange up and down triangles. Any added hopping must obey Eq.~\eqref{eq:psg} with the same $s^g,\epsilon_g$: the U(1)
+invariant gauge group commutes with hoppings, so there is no extra sign. Time reversal is complex conjugation, so the
+amplitudes are real. Since the signs cancel around any loop, Eq.~\eqref{eq:psg} implies $W(g\triangle)=\epsilon_g W(\triangle)$ for
+every triangle.
+
+\section{Gauge-invariant solution}
+Every NNN bond $ij$ is the long diagonal of a rhombus. The two half triangles $\triangle,\triangle'$ that share $ij$
+satisfy $W(\triangle)W(\triangle')=c_{ij}^2\,W(\text{rhombus})=-a^2b^2c_{ij}^2$.
+\begin{enumerate}
+\item \emph{$\etwo-2\eone$ (special bond).} The bond is perpendicular to $\etwo$, so the mirror with axis along $\etwo$
+through its midpoint ($\sigma_c$ times a translation) reverses it. The third vertex of each half triangle is equidistant
+from $i$ and $j$, so it lies on the axis, and each half triangle maps onto itself. Then $W(\triangle)=\epsilon_{\sigma}
+W(\triangle)=-W(\triangle)$, so $W(\triangle)=0$ and $c_{\etwo-2\eone}=0$.
+\item \emph{$\eone+\etwo$ and $2\etwo-\eone$ (pair).} $\sigma_c$ maps one direction onto the other, translations relate
+parallel bonds, and $I$ (centred on the bond) exchanges the two halves of a bond: $W(\triangle')=-W(\triangle)$. This is
+consistent with the rhombus, so it gives no constraint. One free real amplitude $c$ remains.
+\item \emph{With $C_6$}, which maps $\eone+\etwo$ onto $\etwo-2\eone$, (1) forces $c=0$ on all NNN bonds. For the NN bonds,
+$C_6$ sets $b=a$; without it the circumference bonds are a separate class.
+\end{enumerate}
+In the gauge of Eq.~\eqref{eq:result}, the half triangle $(i,\,i{+}\eone,\,i{+}\eone{+}\etwo)$ has $W=abc$ and
+$(i,\,i{+}\etwo,\,i{+}\eone{+}\etwo)$ has $W=-abc$. Since $W(\text{up})W(\triangle)=a^3b^2c$ is gauge invariant, the sign
+of $c/a$ is physical: both signs are distinct states and should be scanned.
+
+\paragraph{Numerics (part A).} Eq.~\eqref{eq:psg} is solved as a null space for all real NN and NNN hoppings of an
+$8\times8$ torus, with $s^g,\epsilon_g$ read off the hoppings of the model. Null space dimensions: symmetric (with $C_6$)
+NN 1, NNN 0; nematic NN 2, NNN 1. The nematic NNN solution depends only on the column parity and is the one in
+Eq.~\eqref{eq:result}.
+
+\section{Bloch Hamiltonian and nodes}
+With the orbital given by the column parity, $k_1=k\cdot a_1$ and $k_2=k\cdot a_2$, $H(k)=\vec d\cdot\vec\tau$ where
+\begin{equation}
+d_x=2a\cos k_1-2c\cos(2k_2-k_1),\qquad d_y=-2a\sin(k_2-k_1)-2c\sin(k_1+k_2),\qquad d_z=-2b\cos k_2 .
+\end{equation}
+There is no identity term: the spectrum $\pm|\vec d|$ stays particle-hole symmetric (the forbidden bond $\etwo-2\eone$,
+which connects equal parities, would have added one). $d_z=0$ needs $k_2=\pm\pi/2$, where
+$d_x=2(a+c)\cos k_1$ and $d_y=\mp2(a+c)\cos k_1$. So for every $c\neq-a$ the only zeros are the Dirac nodes at
+$(k_1,k_2)=(\pi/2,\pm\pi/2)$, i.e. $\pm M/2$, pinned for any $c$. At $c=-a$ the lines $k_2=\pm\pi/2$ become zero lines. Near
+the nodes $\vec d=V_\pm q$, with
+\begin{equation}
+V_\pm=\begin{pmatrix}-2(a+c)&4c\\ \pm2(a+c)&\mp2(a-c)\\ 0&\pm2b\end{pmatrix},\qquad q=(q\cdot a_1,\,q\cdot a_2),
+\end{equation}
+so $c$ makes the cones anisotropic.
+
+\paragraph{The filled sea changes at first order in $c$.} This is unlike the NNN pairing of No.~18, which commutes with the
+hoppings. Here $[t_{\rm NN},t_{\rm NNN}]\neq0$ and $\vec d$ rotates. Away from the nodes, the largest angle between
+$\vec d(c)$ and $\vec d(0)$ is 0.076, 0.156 and 0.337~rad at $c=0.05$, $0.1$ and $0.2$ (with $a=b=1$). On the
+$8\times8$ torus, antiperiodic around $\etwo$, $\max|P(c{=}0.1)-P(0)|=0.015$ for the filled projector. So the Gutzwiller
+state changes with $c$.
+
+\section{Cross-check with Lu (parts B, C)}
+I implemented Lu's PSG (his Eqs.~5, 7, 8 and the nematic gauge of Sec.~II~C), $G_{T}=i\tau^2$, with general
+amplitudes $u=i\alpha_0+\vec\alpha\cdot\vec\tau$ on every on-site, NN and NNN bond of an $8\times8$ torus, and solved
+for the null space. This reproduces all 20 rows of his Table~I, both the symmetric and the nematic columns. Nematic
+No.~12 ($\eta_{12}=-1$, $g_\sigma=i\tau^2$, $g_{C_6}=i\tau^3$) has $\tau^1$ on NN $[1,0]$ and $[1,1]$ and on NNN $[2,1]$,
+and nothing on NNN $[1,-1]$ or on-site. All amplitudes are collinear ($\tau^1$), so the state is U(1) and gauge
+equivalent to real hoppings. His site $(x,y)$ is our $(x-y,y)$, so $[1,0]\to\eone$, $[0,1]\to\etwo-\eone$,
+$[1,1]\to\etwo$, $[2,1]\to\eone+\etwo$, $[1,2]\to2\etwo-\eone$ and $[1,-1]\to2\eone-\etwo$. As a gauge-invariant check,
+the spectrum of his nematic No.~12 with $(a,b,c)\,\tau^1$ on ($[1,0]$, $[1,1]$, $[2,1]$) equals that of
+Eq.~\eqref{eq:result} with the same $(a,b,c)$ to $10^{-14}$ (four random sets).
+
+\section{Relation to the code}
+With $a=1$, $c$ is \texttt{nnn\_hopping} and $b$ is \texttt{circ\_hopping} of
+\texttt{MonopoleCondensatePiFluxModel} (\texttt{AddNNNHopping}, signs \texttt{PI\_FLUX\_NNN\_HOPPING\_SIGNS}; a Gutzwiller
+input column, \texttt{\_tnnn\_<c>} in the directory name). It is accepted only for the U(1) Dirac ansatz (model type
+\texttt{Dirac}, no pairing) on the non-helical YC cylinder without monopole flux; \texttt{test\_pi\_flux\_nnn\_hopping.py}
+tests it. It replaces the earlier disabled path hopping (amplitude $c\,t_{ik}t_{kj}$ through a fixed intermediate
+site). That hopping equals Eq.~\eqref{eq:result} on the pair bonds but also put $c(-1)^x$ on $\etwo-2\eone$, which
+violates (1), so it broke the mirror. It also broke the flat $k_2=0,\pi$ bands of $L_y=2$~mod~4; with
+Eq.~\eqref{eq:result} they stay flat at $\pm2\sqrt{b^2+(a-c)^2}$. To reproduce, run
+\texttt{python PSG/nematic\_psg.py} from \texttt{Code/}; it writes \texttt{PSG/results.json} and
+\texttt{PSG/nematic\_psg\_output.txt}.
+
+\end{document}

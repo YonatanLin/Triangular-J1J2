@@ -1,0 +1,20 @@
+
+A. eps_g: {'T1': 1, 'T2': 1, 'sigma_c': -1, 'I': -1, 'C6': -1} 
+   null space dims: {'symmetric NN': 1, 'symmetric NNN': 0, 'nematic NN': 2, 'nematic NNN': 1} 
+   NNN pattern (even, odd column): {'(1, 1)': [np.float64(1.0), np.float64(-1.0)], '(-1, 2)': [np.float64(-1.0), np.float64(-1.0)], '(-2, 1)': [np.float64(0.0), np.float64(-0.0)]}
+B. Lu's Table I reproduced for all 20 states, symmetric and nematic: True
+C. spectra of Lu's nematic No. 12 and of A agree to 1.1e-14 (NNN sign map: {1})
+D. ||[t_NN, t_NNN]|| / ||t_NNN|| = 3.464, ||{t_NN, t_NNN}|| / ||t_NNN|| = 3.464
+   c = 0.05: max angle between d(c) and d(0) away from the nodes 0.076 rad
+   c = 0.1: max angle between d(c) and d(0) away from the nodes 0.156 rad
+   c = 0.2: max angle between d(c) and d(0) away from the nodes 0.337 rad
+   torus (antiperiodic in y): max |P(c = 0.1) - P(0)| = 0.015
+   c = 0.0: lower max -0.0000, upper min +0.0000, min direct gap 2.45e-16 at [0.5, 0.5], E there -0.0000
+   c = 0.05: lower max -0.0000, upper min +0.0000, min direct gap 2.87e-16 at [0.5, 0.5], E there -0.0000
+   c = 0.1: lower max -0.0000, upper min +0.0000, min direct gap 3.71e-16 at [0.5, 0.5], E there -0.0000
+   c = 0.2: lower max -0.0000, upper min +0.0000, min direct gap 4.28e-16 at [0.5, 0.5], E there -0.0000
+   c = 0.3: lower max -0.0000, upper min +0.0000, min direct gap 2.56e-16 at [0.5, 0.5], E there -0.0000
+   nodes at c = 0.0: [([0.5, 0.5], '2.4e-16', -0.0), ([0.5, -0.5], '6.9e-16', -0.0), ([1.5, 0.5], '1.2e-15', -0.0), ([1.5, -0.5], '1.3e-15', -0.0)]
+   nodes at c = 0.1: [([0.5, 0.5], '3.7e-16', -0.0), ([0.5, -0.5], '6.4e-16', -0.0), ([1.5, 0.5], '1.3e-15', -0.0), ([1.5, -0.5], '1.3e-15', -0.0)]
+   nodes at c = 0.3: [([0.5, 0.5], '2.6e-16', -0.0), ([0.5, -0.5], '6.1e-16', -0.0), ([1.5, 0.5], '1.1e-15', -0.0), ([1.5, -0.5], '1.8e-15', -0.0)]
+   path NNN hopping (even, odd column): {'(1, 1)': [1.0, -1.0], '(-1, 2)': [-1.0, -1.0], '(-2, 1)': [1.0, -1.0]}

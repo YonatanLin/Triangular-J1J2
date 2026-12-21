@@ -550,7 +550,9 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
         ansatz (AddNNNPairing; YC, particle-hole representation, flux 0 or 1), or the optional onsite_pairing (zeta of
         Iqbal et al.): the on-site singlet pairing of the gapped Z2{pi}A ansatz (AddOnsitePairing; YC, particle-hole
         representation, flux 0 or 1). The two belong to different PSGs (No. 18 and No. 20 of Lu), together they break
-        lattice symmetries, so at most one of them is nonzero.
+        lattice symmetries, so at most one of them is nonzero. The optional nnn_hopping is the nematic NNN hopping of
+        the U(1) ansatz (AddNNNHopping; non helical YC, no monopole flux), so only without the pairings; circ_hopping
+        is the other nematic amplitude allowed up to NNN, the hopping on the e2 bonds around the YC cylinder.
     """
     def init_terms(self, model_params):
         plus_hc = True
@@ -559,9 +561,8 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
         flux = model_params["flux"] * pi
         particle_hole = model_params["particle_hole"]
         self.init_MPO = init_MPO
-        # NNN hopping, added to the Hamiltonian matrix by AddPathNNNHopping (not a term of the tenpy model)
+        # nematic NNN hopping of the U(1) Dirac ansatz (AddNNNHopping)
         self.nnn_hopping = float(model_params.get("nnn_hopping", 0.0))
-        assert self.nnn_hopping == 0.0 or not init_MPO, "the NNN hopping is not part of the H MPO"
         # magnitude of the hopping on the YC bonds around the cylinder (e2), relative to the e1, e2 - e1 bonds
         circ_hopping = float(model_params.get("circ_hopping", 1.0))
         lat = self.lat
@@ -649,6 +650,39 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
             self.AddNNNPairing(flux, monopole_Q)
         if self.onsite_pairing != 0.0:
             self.AddOnsitePairing(flux, monopole_Q)
+        if self.nnn_hopping != 0.0:
+            assert self.nnn_pairing == 0.0 and self.onsite_pairing == 0.0, \
+                "the NNN hopping is for the U(1) Dirac ansatz, without pairing"
+            self.AddNNNHopping(flux, monopole_Q, particle_hole)
+
+    def AddNNNHopping(self, flux, monopole_Q, particle_hole):
+        """
+            Nematic NNN hopping nnn_hopping * s_ij (c^dag_i c_j + h.c.) of the U(1) Dirac ansatz on the YC cylinder, with
+            the signs s_ij of PI_FLUX_NNN_HOPPING_SIGNS: on the NNN bonds e1 + e2 and 2 e2 - e1, none on e2 - 2 e1
+            (perpendicular to the circumference e2). The only NNN hopping that keeps the symmetries of the YC cylinder
+            (T1, T2, the mirror with axis along e2, inversion) projectively, with the gauge of the NN hoppings here; Lu's
+            nematic No. 12 (PSG/nematic_nnn_hopping.pdf, test_pi_flux_nnn_hopping.py). It breaks C6, and with C6 no NNN
+            hopping is allowed. The Dirac nodes stay at +-M/2, the cones turn anisotropic.
+            In the particle-hole representation the down holes get -conj, as the NN hoppings. flux: the bonds crossing
+            the y boundary get the phase of the flux through the cylinder, as the NN ones.
+        """
+        lat = self.lat
+        assert not isinstance(lat, TriangularXC), "the NNN hopping is implemented for YC only"
+        assert lat.boundary_conditions[1] == "periodic", "the NNN hopping is not implemented for the helical cylinder"
+        assert monopole_Q == 0, "the NNN hopping is not implemented with a monopole flux"
+        assert lat.Ls[0] % 2 == 0 or lat.boundary_conditions[0] != "periodic", "the pi flux cell is 2 columns wide"
+        for u1, u2, dr in lat.pairs["next_nearest_neighbors"]:
+            assert u1 == u2
+            dr_tuple = (int(dr[0]), int(dr[1]))
+            if dr_tuple not in PI_FLUX_NNN_HOPPING_SIGNS:
+                continue  # e2 - 2 e1: no hopping
+            shape, shift = lat.coupling_shape(dr)
+            x1 = np.arange(shape[0])[:, None] - shift[0] + np.zeros((1, shape[1]), dtype=int)  # column of site i
+            strength = self.nnn_hopping * PI_FLUX_NNN_HOPPING_SIGNS[dr_tuple](x1).astype(np.complex128)
+            strength = self.coupling_strength_add_ext_flux(strength, dr, [0, flux])
+            if particle_hole and getParticleHoleHoppingSign(u1) < 0:
+                strength = -np.conj(strength)
+            self.add_coupling(strength, u1, "Cd", u2, "C", dr, plus_hc=True)
 
     def AddOnsitePairing(self, flux, monopole_Q):
         """
@@ -703,6 +737,14 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
 PI_FLUX_NNN_PAIRING_SIGNS = {(1, 1): lambda x: 1 - 2 * (x % 2),
                              (-1, 2): lambda x: np.ones_like(x),
                              (-2, 1): lambda x: 1 - 2 * (x % 2)}
+
+# Signs s_ij(x) of the nematic NNN hopping of the U(1) Dirac ansatz (MonopoleCondensatePiFluxModel.AddNNNHopping) on the
+# YC NNN bond from the site i in column x to j = i + dr, in the gauge of the NN pi flux hoppings of
+# MonopoleCondensatePiFluxModel; e2 - 2 e1 has none. The only real NNN hopping pattern (up to its amplitude) with
+# t_{g i, g j} = eps_g s^g_i s^g_j t_ij for T1, T2, the mirror (x, y) -> (-x, x + y) and the inversion, with s^g, eps_g
+# those of the NN hoppings (PSG/nematic_psg.py, test_pi_flux_nnn_hopping.py)
+PI_FLUX_NNN_HOPPING_SIGNS = {(1, 1): lambda x: 1 - 2 * (x % 2),
+                             (-1, 2): lambda x: -np.ones_like(x)}
 
 
 def HelicalSeamGaugeSigns(lat, dr):
@@ -1078,12 +1120,6 @@ def CalculateExactCMatrixForPiFlux(gs_manifold_index, model_params, model_type,
                                                   abs_magz=abs_magz, results_dir=results_dir, debug=debug)
 
 
-# YC lattice NNN bond dr -> its intermediate NN step d1 (dr = d1 + (dr - d1)): of the two common nearest neighbors
-# of a NNN pair, the one with the larger physical x (basis a1 = (1, 0), a2 = (1/2, sqrt(3)/2)), a choice independent
-# of the orientation of the bond, so that the NNN hoppings defined by the NN paths are hermitian
-YC_NNN_PATH_STEPS = {(1, 1): (1, 0), (-1, 2): (0, 1), (-2, 1): (-1, 1)}
-
-
 def YCSiteIndex(lat, x, y, u):
     """ MPS index of the site (x, y, u) of the (non helical) YC lattice lat, wrapped around the cylinder (and along it
         if periodic), None if off an open lattice """
@@ -1091,39 +1127,6 @@ def YCSiteIndex(lat, x, y, u):
     if lat.boundary_conditions[0] != "periodic" and not (0 <= x < Lx):
         return None
     return lat.lat2mps_idx((x % Lx, y % Ly, u))
-
-
-def AddPathNNNHopping(H, lat, nnn_hopping, particle_hole):
-    """
-        Returns H plus a NNN hopping of amplitude nnn_hopping on the triangular YC lattice lat of the pi flux ansatz:
-        the up spinon amplitude of the NNN bond i -> j is nnn_hopping * H_ik * H_kj (/|H_ik H_kj|), with k the common
-        nearest neighbor of YC_NNN_PATH_STEPS, so that it inherits the gauge (pi flux signs, flux through the cylinder,
-        monopole phases) of the NN hoppings H; in the particle-hole representation the down holes get the
-        corresponding -conj of the down spinon amplitude, which is -nnn_hopping * H_ik * H_kj of the hole block.
-        The NNN triangles (i, k, j) then carry no flux, the other half of each NNN rhombus pi.
-        NNN bonds whose path leaves an open lattice are left out (only at the open ends of a finite chain).
-    """
-    assert nnn_hopping != 0.0
-    assert not isinstance(lat, TriangularXC), "path NNN hopping is implemented for YC only"
-    assert lat.boundary_conditions[1] == "periodic", "path NNN hopping is not implemented for the helical cylinder"
-
-    H_nnn = np.zeros_like(H, dtype=np.complex128)
-    for i in range(lat.N_sites):
-        x, y, u = lat.mps2lat_idx(i)
-        hole = particle_hole and getParticleHoleHoppingSign(u) < 0
-        for dr, d1 in YC_NNN_PATH_STEPS.items():
-            k = YCSiteIndex(lat, x + d1[0], y + d1[1], u)
-            j = YCSiteIndex(lat, x + dr[0], y + dr[1], u)
-            if k is None or j is None:
-                continue
-            path = H[i, k] * H[k, j]
-            assert abs(abs(path) - 1.0) < 1e-12, "path NNN hopping expects unit NN amplitudes"
-            amp = (-1 if hole else 1) * nnn_hopping * path
-            H_nnn[i, j] += amp
-            H_nnn[j, i] += np.conj(amp)
-    H = H + H_nnn
-    assert (np.abs(H - np.conj(np.transpose(H))) < 1e-14).all()
-    return H
 
 
 def SymmetricSpinBlockSpectrum(H, tol):
@@ -1224,9 +1227,6 @@ def CalculateExactCMatrixForMeanFieldModel(model, model_type, gs_manifold_index,
             plt.show()
 
     H = CreateHamiltonianMatrixFromCouplingsList(model, lat.N_sites, dtype=np.complex128)
-    nnn_hopping = getattr(model, "nnn_hopping", 0.0)
-    if nnn_hopping != 0.0:
-        H = AddPathNNNHopping(H, lat, nnn_hopping, particle_hole)
     e, v = eigh(H)
 
     Lx, Ly = lat.Ls
@@ -1413,16 +1413,18 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
             helical: the helical YC cylinder YCLy-1, see helical_bc_shift
             remove_sites: the spin sites removed from the finite cylinder (Main.ParseRemovedSites), the fermion lattice
                           without both flavors of each
-            nnn_hopping: NNN hopping of the Dirac pi flux ansatz (AddPathNNNHopping). Disabled: any nonzero value
-                         raises, since the path choice of AddPathNNNHopping breaks the mirror exchanging the e1 and
-                         e2 - e1 bonds.
+            nnn_hopping: nematic NNN hopping of the U(1) Dirac pi flux ansatz
+                         (MonopoleCondensatePiFluxModel.AddNNNHopping; non helical YC, no monopole flux), Lu's
+                         nematic No. 12 with circ_hopping; nonzero only for model_type_dirac, the U(1) ansatz.
             circ_hopping: magnitude of the hopping on the bonds around the YC cylinder (e2) of the Dirac pi flux
                           ansatz, relative to the e1 and e2 - e1 bonds (1: isotropic) """
         assert (geometry == "XC" or geometry == "YC")
         assert not helical or geometry == "YC", "the helical cylinder is implemented for YC only"
-        if float(nnn_hopping) != 0.0:
-            raise NotImplementedError("the NNN hopping of the pi flux ansatz is disabled: AddPathNNNHopping breaks "
-                                      "the mirror exchanging the e1 and e2 - e1 bonds")
+        nnn_hopping = float(nnn_hopping)
+        if nnn_hopping != 0.0:
+            assert model_type == model_type_dirac, \
+                "the NNN hopping is for the U(1) Dirac pi flux ansatz (model_type_dirac), not a pairing ansatz"
+            assert geometry == "YC" and not helical, "the NNN hopping is implemented for the (non helical) YC cylinder"
         circ_hopping = float(circ_hopping)
         if circ_hopping != 1.0:
             assert model_type == model_type_dirac, "the hopping anisotropy is implemented for the Dirac pi flux ansatz"
@@ -1439,7 +1441,7 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
         self.z2_nematic_bond = z2_nematic_bond
         self.helical = helical
         self.remove_sites = None if RemovedSitesDisabled(remove_sites) else remove_sites
-        self.nnn_hopping = 0.0
+        self.nnn_hopping = nnn_hopping
         self.circ_hopping = circ_hopping
         self.nnn_pairing = float(nnn_pairing)
         if model_type == model_type_Z2_pi_B:
@@ -2010,7 +2012,7 @@ def SpinonTriangularLatticeMeanFieldGutzwillerProjection(Ly, geometry, bc_MPS, g
         helical: the helical YC cylinder YCLy-1 (see helical_bc_shift), YC only, without monopole flux.
         remove_sites: spin sites removed from the finite cylinder (Main.ParseRemovedSites; "edges": the odd sector),
                       the mean field ansatz on the fermion lattice without both flavors of each.
-        nnn_hopping: NNN hopping of the Dirac pi flux ansatz, disabled (see TriangularGutzwillerSpec).
+        nnn_hopping: nematic NNN hopping of the U(1) Dirac pi flux ansatz, see TriangularGutzwillerSpec.
         circ_hopping: hopping around the YC cylinder (e2 bonds) of the Dirac pi flux ansatz, relative to the other
                       NN bonds.
         nnn_pairing: NNN singlet pairing Delta^NNN of the Z2{pi}B ansatz (model_type_Z2_pi_B), see

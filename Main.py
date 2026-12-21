@@ -346,6 +346,11 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
     else:
         assert onsite_pairing == 0.0, "onsite_pairing is for the Z2{pi}A ansatz"
     if nnn_hopping is not None and float(nnn_hopping) != 0.0:
+        # validated before any job is sent (the spec and the model check the same): Gutzwiller.TriangularGutzwillerSpec
+        assert model_type == model_type_dirac, \
+            "the NNN hopping is for the U(1) Dirac pi flux ansatz (model_type_dirac), not a pairing ansatz"
+        assert geometry == "YC", "the NNN hopping is implemented for the (non helical) YC cylinder"
+        assert int(monopole_Q) == 0, "the NNN hopping is not implemented with a monopole flux"
         case_name += f"_tnnn_{float(nnn_hopping)}"
     if circ_hopping is not None and float(circ_hopping) != 1.0:
         case_name += f"_tcirc_{float(circ_hopping)}"

@@ -149,15 +149,23 @@ gutzwiller_input_params = [
                                     # _nem_<bond> in the dir name when not e2
     ("nnn_pairing", float, 0.0),  # Z2{pi}B ansatz (model_type Z2piB): the NNN singlet pairing Delta^NNN on top of the
                                   # Dirac pi flux hoppings; _dnnn_<nnn_pairing> in the dir name of every Z2piB run
-    ("onsite_pairing", float, 0.0)  # Z2{pi}A ansatz (model_type Z2piA): the on-site singlet pairing zeta on top of the
-                                    # Dirac pi flux hoppings; _zeta_<onsite_pairing> in the dir name of every Z2piA run
+    ("onsite_pairing", float, 0.0),  # Z2{pi}A ansatz (model_type Z2piA): the on-site singlet pairing zeta on top of the
+                                     # Dirac pi flux hoppings; _zeta_<onsite_pairing> in the dir name of every Z2piA run
+    # the initial guess of the factorized iMPS fit (Main.FactGuessDirTag; factorized iMPS only), each None for its
+    # default and in the dir name when not the default:
+    ("fact_guess_Lx", optional_int, None),  # least columns of the shorter finite cylinder (rounded up to an even number
+                                            # of unit cells, the longer has one more), None: 12; _guessLx_<columns>
+    ("fact_guess_sector_chi", optional_int, None),  # its sector Slater bond dimension, None: 32; _guesschi0_<n>
+    ("fact_guess_chi", optional_int, None)  # its projected bond dimension, None: 128; _guesschi_<n>
 ]
 
 # the Kagome Gutzwiller run has the triangular parameters without the triangular geometry, ansatz choice, site
-# removal, hopping anisotropy, projection method, iMPS cylinder length and fit sweeps, in the same order
+# removal, hopping anisotropy, projection method, iMPS cylinder length, fit sweeps and fit initial guess, in the same
+# order
 triangular_only_gutzwiller_params = ("geometry", "model_type", "z2_bond_sign", "helical", "remove_sites",
                                      "circ_hopping", "gutz_method", "sector_chi_max", "iMPS_Lx_factor",
-                                     "fact_max_sweeps", "z2_nematic_bond", "nnn_pairing", "onsite_pairing")
+                                     "fact_max_sweeps", "z2_nematic_bond", "nnn_pairing", "onsite_pairing",
+                                     "fact_guess_Lx", "fact_guess_sector_chi", "fact_guess_chi")
 kagome_gutzwiller_input_params = [param for param in gutzwiller_input_params
                                   if param[0] not in triangular_only_gutzwiller_params]
 

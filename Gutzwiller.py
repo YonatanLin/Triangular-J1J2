@@ -32,7 +32,8 @@ from Main import (AbsMagzFromNormMagz, BuildTriangularLattice, TriangularXC, LxI
                   model_type_dirac, model_type_Z2, pauli_x, pauli_y, pauli_z, ResolveJastrowTrotterRes,
                   ResolveVirtualParity, VirtualParitiesToRun, RemovedSitesDisabled, GUTZ_METHOD_TEMFPY, GUTZ_METHOD_FACTORIZED,
                   ResolveSectorChiMax, IMPS_LX_FACTOR_DEFAULT, Z2_NEMATIC_BONDS, Z2_NEMATIC_BOND_DEFAULT,
-                  model_type_Z2_pi_A, model_type_Z2_pi_B)
+                  model_type_Z2_pi_A, model_type_Z2_pi_B, FACT_GUESS_LX_DEFAULT, FACT_GUESS_SECTOR_CHI_DEFAULT,
+                  FACT_GUESS_CHI_DEFAULT, FactGuessCells, FactGuessChiCaps, FactGuessDirTag)
 
 svd_min_slater_default = 5e-7
 jastrow_default_total_trunc = 1.e-5
@@ -41,12 +42,13 @@ Lx_short_factor_temfpy_iMPS = IMPS_LX_FACTOR_DEFAULT   # the iMPS_Lx_factor inpu
 
 # initial guess of the factorized iMPS fit (FactorizedGutzwillerProjectionInfinite): the bulk unit cell of the factorized
 # projections of finite cylinders with at least this many columns (and one unit cell more), with the sector and
-# projected bond dimensions capped by these
-factorized_guess_min_Lx = 12
+# projected bond dimensions capped by these; the defaults of the fact_guess_Lx, fact_guess_sector_chi and
+# fact_guess_chi inputs (Main.FactGuessCells, Main.FactGuessChiCaps)
+factorized_guess_min_Lx = FACT_GUESS_LX_DEFAULT
 # (YC6 flux 1, fit at 128 / 256: guess caps 64 / 256 instead of 32 / 128 halve the MPS_to_iMPS error, cost 6x the
 # time and do not change the sweeps of the fit)
-factorized_guess_sector_chi_max = 32
-factorized_guess_chi_max = 128
+factorized_guess_sector_chi_max = FACT_GUESS_SECTOR_CHI_DEFAULT
+factorized_guess_chi_max = FACT_GUESS_CHI_DEFAULT
 
 # default Jastrow bond dimension cap, relative to the maximal chi of the projected state before the Jastrow
 jastrow_chi_max_default_factor = 1.1
@@ -1593,12 +1595,14 @@ def iMPSChainCMatrix(spec, site, Lx, Ly, spinfull, model_params, n_cells, gs_man
 
 def GetFluxSlaterMPS(spec, Lx, Ly, spinfull, site, slater_trunc_par, bc_MPS, gs_manifold_index, flux=0.0,
                      particle_hole=True, norm_magz=0., monopole_Q=0, iMPS_Lx_factor=Lx_short_factor_temfpy_iMPS,
-                     results_dir=None, build_mps=True):
+                     results_dir=None, build_mps=True, fact_guess_Lx=None):
     """ Slater determinant (i)MPS of the mean field ansatz of the GutzwillerLatticeSpec spec
         build_mps: False skips the (i)MPS (returns None for it), for callers that only need the correlation matrices:
                    finite: C; infinite: in place of C a dict with the long chains' C_short, C_long, cut, sites_per_cell
                    (as passed to temfpy C_to_iMPS) and C_guess_short, C_guess_long, cut_guess, n_guess of the shorter
-                   cylinders of the factorized projection's initial guess (FactorizedGutzwillerProjectionInfinite) """
+                   cylinders of the factorized projection's initial guess (FactorizedGutzwillerProjectionInfinite)
+        fact_guess_Lx: least number of columns of the shorter of those cylinders (Main.FactGuessCells), None: the
+                       default factorized_guess_min_Lx """
     zero_energy_tol = 1e3 * slater_trunc_par["degeneracy_tol"]
     spec.check_dimensions(Lx, Ly)
 
@@ -1641,8 +1645,8 @@ def GetFluxSlaterMPS(spec, Lx, Ly, spinfull, site, slater_trunc_par, bc_MPS, gs_
         if not build_mps:
             lattice = spec.fermion_lattice(site, Lx, Ly, spinfull, bc_MPS, bc=spec.infinite_bc())
             # the finite cylinders of the initial guess of the factorized iMPS fit: an even number of unit cells
-            # (cut in the middle, on a unit cell boundary as the long chains), at least factorized_guess_min_Lx columns
-            n_guess = 2 * int(np.ceil(factorized_guess_min_Lx / (2 * Lx)))
+            # (cut in the middle, on a unit cell boundary as the long chains), at least fact_guess_Lx columns
+            n_guess = FactGuessCells(fact_guess_Lx, Lx)
             C_guess_short, lat_guess_short, _ = chain_C(n_guess)
             C_guess_long, _, _ = chain_C(n_guess + 1)
             C_data = {"C_short": C_short, "C_long": C_long, "cut": int(middle_site_mps_ind_short),
@@ -2105,14 +2109,16 @@ def FactorizedGutzwillerProjection(C, chi_max, sector_chi_max, svd_min, results_
 
 
 def FactorizedGutzwillerProjectionInfinite(C_data, Ly, chi_max, sector_chi_max, svd_min, virtual_parity, results_dir,
-                                           max_sweeps=20, tol=1e-8):
+                                           max_sweeps=20, tol=1e-8, guess_sector_chi_max=None, guess_chi_max=None):
     """
         Gutzwiller projection of the U(1) mean field iMPS by the factorized route (factorized_gutzwiller.infinite):
         one Slater iMPS per spin sector with bond dimension sector_chi_max (ResolveSectorChiMax), cut from the long
         chains of C_data (GetFluxSlaterMPS with build_mps=False) as the TeMFpy route does, and a variational fit of a spin
         iMPS of bond dimension chi_max to their projection, starting from the bulk unit cell of the factorized projections
-        of the shorter finite cylinders of C_data (bond dimensions capped by factorized_guess_sector_chi_max and
-        factorized_guess_chi_max). virtual_parity selects the sector of c = q_up + q_down - k (the projected bond
+        of the shorter finite cylinders of C_data (their length set by GetFluxSlaterMPS's fact_guess_Lx). The guess's
+        sector and projected bond dimensions are guess_sector_chi_max and guess_chi_max (the fact_guess_sector_chi and
+        fact_guess_chi inputs; None: factorized_guess_sector_chi_max and factorized_guess_chi_max), each at most
+        sector_chi_max and chi_max. virtual_parity selects the sector of c = q_up + q_down - k (the projected bond
         charge), whose parity is the fermion parity kept by iMPSAbrikosovPH on the virtual legs. Zero magnetization
         and a spin symmetric mean field state only (FactorizedSectorCorrelationMatrices, raises otherwise): one sector
         iMPS serves both spins. Returns the canonical, Sz conserving iMPS and saves the diagnostics to results_dir/FACTORIZED_DIAGNOSTICS_FILE.
@@ -2140,8 +2146,9 @@ def FactorizedGutzwillerProjectionInfinite(C_data, Ly, chi_max, sector_chi_max, 
     diag["timings"]["sector_imps"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
-    guess_sector_chi = min(sector_chi_max, factorized_guess_sector_chi_max)
-    guess_chi = min(chi_max, factorized_guess_chi_max)
+    guess_sector_cap, guess_cap = FactGuessChiCaps(guess_sector_chi_max, guess_chi_max)
+    guess_sector_chi = min(sector_chi_max, guess_sector_cap)
+    guess_chi = min(chi_max, guess_cap)
     guess, guess_error, _ = fg_inf.initial_imps_from_finite(C_data["C_guess_short"], C_data["C_guess_long"], cell,
                                                             C_data["cut_guess"] // 2, guess_sector_chi, guess_chi, Ly,
                                                             split=FactorizedSectorCorrelationMatrices)
@@ -2173,7 +2180,8 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
                                         norm_magz=0.0, monopole_Q=0, iMPS_Lx_factor=Lx_short_factor_temfpy_iMPS,
                                         svd_min=None, jastrow_nn_zz=0.0, jastrow_chi_max=None, jastrow_nn_xy=0.0,
                                         jastrow_trotter_res=None, virtual_parity=None, gutz_method=GUTZ_METHOD_TEMFPY,
-                                        sector_chi_max=None, fact_max_sweeps=None):
+                                        sector_chi_max=None, fact_max_sweeps=None, fact_guess_Lx=None,
+                                        fact_guess_sector_chi=None, fact_guess_chi=None):
     """
         Gutzwiller projected mean field ansatz of the GutzwillerLatticeSpec spec, with an optional Jastrow factor, and
         its spin correlations.
@@ -2185,6 +2193,11 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
                         (ResolveSectorChiMax, the default depends on bc_MPS).
         fact_max_sweeps: maximal number of variational fit sweeps of the factorized projection, None: the default of
                          FactorizedGutzwillerProjection (finite) / FactorizedGutzwillerProjectionInfinite.
+        fact_guess_Lx, fact_guess_sector_chi, fact_guess_chi: the initial guess of the factorized iMPS fit: the least
+                         number of columns of the shorter finite cylinder (Main.FactGuessCells), and the sector and
+                         projected bond dimensions of its factorized projection; None: the defaults
+                         (factorized_guess_min_Lx, factorized_guess_sector_chi_max, factorized_guess_chi_max). Only for
+                         the factorized projection of an iMPS (Main.FactGuessDirTag).
         virtual_parity: fermion number parity of the virtual legs kept in the projected iMPS (see iMPSAbrikosovPH),
                         None means Main.VIRTUAL_PARITY_DEFAULT (0 for finite MPS, which only have the even sector).
                         "both" (infinite MPS, TeMFpy route): the one Slater iMPS is projected to both parities, each saved,
@@ -2208,6 +2221,13 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
 
     parities = VirtualParitiesToRun(virtual_parity, bc_MPS, gutz_method)  # raises for an unsupported 'both'
     both = len(parities) > 1
+    # the initial guess settings, passed on (and to the case dir name) only when set; raises for non-default ones
+    # outside the factorized iMPS route
+    fact_guess = {name: value for name, value in (("fact_guess_Lx", fact_guess_Lx),
+                                                  ("fact_guess_sector_chi", fact_guess_sector_chi),
+                                                  ("fact_guess_chi", fact_guess_chi))
+                  if value is not None and str(value) != "None"}
+    FactGuessDirTag(gutz_method, bc_MPS, Lx, **fact_guess)
 
     print(f"norm_magz: {norm_magz}")
     site = FermionSite(conserve='N')
@@ -2236,7 +2256,8 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
                              gutz_method=gutz_method, sector_chi_max=sector_chi_max,
                              **({} if iMPS_Lx_factor == Lx_short_factor_temfpy_iMPS
                                 else {"iMPS_Lx_factor": iMPS_Lx_factor}),
-                             **({} if fact_max_sweeps is None else {"fact_max_sweeps": fact_max_sweeps}))
+                             **({} if fact_max_sweeps is None else {"fact_max_sweeps": fact_max_sweeps}),
+                             **fact_guess)
 
     # before Lx is replaced by that of the lattice, and svd_min by its default
     results_dirs = [ParityResultsDir(parity if both else virtual_parity) for parity in parities]
@@ -2250,7 +2271,7 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
                                                    gs_manifold_index, flux=flux, particle_hole=particle_hole,
                                                    norm_magz=norm_magz, monopole_Q=monopole_Q,
                                                    iMPS_Lx_factor=iMPS_Lx_factor, results_dir=results_dir,
-                                                   build_mps=not factorized)
+                                                   build_mps=not factorized, fact_guess_Lx=fact_guess_Lx)
     # np.savetxt(results_dir + "C_slater.csv", C)
 
     if not factorized:
@@ -2282,6 +2303,8 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
             else:
                 psi_projected = FactorizedGutzwillerProjectionInfinite(C, Ly, chi_max, sector_chi_max, svd_min,
                                                                        parity, parity_results_dir,
+                                                                       guess_sector_chi_max=fact_guess_sector_chi,
+                                                                       guess_chi_max=fact_guess_chi,
                                                                        **FactMaxSweepsKwargs(fact_max_sweeps))
         else:
             # the projection is in place: all but the last parity project a copy, the last one the Slater state

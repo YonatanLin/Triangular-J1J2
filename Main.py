@@ -167,6 +167,55 @@ GUTZ_METHOD_FACTORIZED = "factorized"
 # columns of the short finite cylinder an iMPS unit cell is cut from, in unit cells (the long one has one more);
 # Gutzwiller.Lx_short_factor_temfpy_iMPS, the iMPS_Lx_factor input
 IMPS_LX_FACTOR_DEFAULT = 50
+# the initial guess of the factorized iMPS fit (Gutzwiller.FactorizedGutzwillerProjectionInfinite): the bulk unit cell
+# of the factorized projections of two finite cylinders, the shorter of at least FACT_GUESS_LX_DEFAULT columns (an even
+# number of unit cells, FactGuessCells) and one with a unit cell more, with the sector and projected bond dimensions
+# capped by the other two; the fact_guess_Lx, fact_guess_sector_chi and fact_guess_chi inputs (FactGuessDirTag)
+FACT_GUESS_LX_DEFAULT = 12
+FACT_GUESS_SECTOR_CHI_DEFAULT = 32
+FACT_GUESS_CHI_DEFAULT = 128
+
+
+def _ResolveOptionalInt(value, default):
+    """ value as an int (possibly a string of an input file), default for None """
+    return default if value is None or str(value) == "None" else int(value)
+
+
+def FactGuessCells(fact_guess_Lx, Lx):
+    """ unit cells (of Lx columns) of the shorter finite cylinder of the factorized iMPS fit's initial guess: an even
+        number (the cut in the middle on a unit cell boundary), at least fact_guess_Lx columns (None: the default) """
+    min_Lx = _ResolveOptionalInt(fact_guess_Lx, FACT_GUESS_LX_DEFAULT)
+    assert min_Lx > 0, f"fact_guess_Lx must be positive, got {min_Lx}"
+    return 2 * int(np.ceil(min_Lx / (2 * int(Lx))))
+
+
+def FactGuessChiCaps(fact_guess_sector_chi=None, fact_guess_chi=None):
+    """ the sector and projected bond dimension caps of the factorized iMPS fit's initial guess (None: the defaults) """
+    caps = (_ResolveOptionalInt(fact_guess_sector_chi, FACT_GUESS_SECTOR_CHI_DEFAULT),
+            _ResolveOptionalInt(fact_guess_chi, FACT_GUESS_CHI_DEFAULT))
+    assert min(caps) > 0, f"the initial guess bond dimensions must be positive, got {caps}"
+    return caps
+
+
+def FactGuessDirTag(gutz_method, bc_MPS, Lx, fact_guess_Lx=None, fact_guess_sector_chi=None, fact_guess_chi=None):
+    """
+        _guessLx_<columns>, _guesschi0_<sector chi>, _guesschi_<chi>: each when its initial guess setting of the
+        factorized iMPS fit is not the default (an explicit default leaves the name as it was). The length is that of
+        the shorter cylinder in columns (fact_guess_Lx rounded up to an even number of unit cells, FactGuessCells), so
+        two inputs that give the same cylinders give the same dir. Non-default settings need the factorized route and
+        an iMPS, the only ones with this guess.
+    """
+    columns = FactGuessCells(fact_guess_Lx, Lx) * int(Lx)
+    sector_chi, chi = FactGuessChiCaps(fact_guess_sector_chi, fact_guess_chi)
+    tag = ""
+    for label, value, default in (("guessLx", columns, FactGuessCells(None, Lx) * int(Lx)),
+                                  ("guesschi0", sector_chi, FACT_GUESS_SECTOR_CHI_DEFAULT),
+                                  ("guesschi", chi, FACT_GUESS_CHI_DEFAULT)):
+        if value != default:
+            assert str(gutz_method) == GUTZ_METHOD_FACTORIZED and str(bc_MPS) == "infinite", \
+                f"the initial guess settings ({label} {value}) are for the factorized projection of an iMPS"
+            tag += f"_{label}_{value}"
+    return tag
 
 
 def ResolveSectorChiMax(sector_chi_max, chi_max, bc_MPS="finite"):
@@ -234,7 +283,8 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
                           jastrow_nn_zz=0.0, jastrow_chi_max=None, jastrow_nn_xy=0.0, jastrow_trotter_res=None,
                           z2_bond_sign=None, virtual_parity=None, helical=False, remove_sites=None, nnn_hopping=0.0,
                           circ_hopping=1.0, gutz_method=None, sector_chi_max=None, iMPS_Lx_factor=None,
-                          fact_max_sweeps=None, z2_nematic_bond=None, nnn_pairing=0.0, onsite_pairing=0.0):
+                          fact_max_sweeps=None, z2_nematic_bond=None, nnn_pairing=0.0, onsite_pairing=0.0,
+                          fact_guess_Lx=None, fact_guess_sector_chi=None, fact_guess_chi=None):
     # helical: the helical YC cylinder, YCLy-1 in the notation of He et al., PRX 7, 031020 (2017)
     # z2_nematic_bond: nematic axis of the Z2 ansatz (Z2_NEMATIC_BONDS), _nem_<bond> after _bondsign when not the
     #                  default; None: not a Z2 run (or the default)
@@ -249,6 +299,8 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
     #                              (GutzMethodDirTag)
     # iMPS_Lx_factor: _Lxfac_<iMPS_Lx_factor> at the very end for an iMPS when not IMPS_LX_FACTOR_DEFAULT
     # fact_max_sweeps: _fsweeps_<fact_max_sweeps> at the very end when set (the factorized projection only)
+    # fact_guess_Lx, fact_guess_sector_chi, fact_guess_chi: _guessLx_ / _guesschi0_ / _guesschi_ after _fsweeps_ when
+    #                                                       not the defaults (the factorized iMPS only, FactGuessDirTag)
     # remove_sites: _rm_<remove_sites> after the gsindex (validated by ParseRemovedSites, before any job is sent)
     # the default gs_manifold_index and monopole_Q (0) are left out (GsIndexDirTag, GutzwillerCaseNameSuffix); the dirs
     # of the runs from before keep them, see PostProcess.DropDefaultTagsFromDirNames
@@ -303,6 +355,8 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
     if fact_max_sweeps is not None and str(fact_max_sweeps) != "None":
         assert str(gutz_method) == GUTZ_METHOD_FACTORIZED, "fact_max_sweeps is for the factorized projection"
         case_name += f"_fsweeps_{int(fact_max_sweeps)}"
+    case_name += FactGuessDirTag(gutz_method, bc_MPS, Lx, fact_guess_Lx=fact_guess_Lx,
+                                 fact_guess_sector_chi=fact_guess_sector_chi, fact_guess_chi=fact_guess_chi)
 
     case_name += "/"
     return main_results_dir + case_name

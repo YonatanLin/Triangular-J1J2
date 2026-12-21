@@ -163,3 +163,134 @@ def test_case_dir_tags_of_imps_factor_and_fit_sweeps():
         name[:-1] + "_Lxfac_25_fsweeps_40/"
     # the cylinder length of an iMPS cut does not apply to a finite MPS
     assert "_Lxfac_" not in GutzwillerCaseDirName(bc_MPS="finite", iMPS_Lx_factor=25, **dict(base, virtual_parity=None))
+
+
+def test_case_dir_tags_of_the_fit_initial_guess():
+    """_guessLx_ / _guesschi0_ / _guesschi_ after _fsweeps_, only when not the default (an explicit default, or a
+    length that rounds to the default cylinders, keeps the old name); the length is the shorter cylinder's in columns"""
+    from Main import GutzwillerCaseDirName
+    base = dict(main_results_dir="R/", Lx=2, Ly=9, chi_max=2500, flux=1.0, geometry="YC", gs_manifold_index=0,
+                model_type="Dirac", norm_magz=0.0, monopole_Q=0, virtual_parity=0, gutz_method="factorized",
+                sector_chi_max=2000, bc_MPS="infinite")
+    name = GutzwillerCaseDirName(**base)
+    assert name.endswith("_fact_chi0_2000/")
+    assert GutzwillerCaseDirName(fact_guess_Lx=12, fact_guess_sector_chi=32, fact_guess_chi=128, **base) == name
+    assert GutzwillerCaseDirName(fact_guess_Lx=11, **base) == name    # 3 cells of 2 columns, rounded up to 6 cells
+    assert GutzwillerCaseDirName(fact_guess_Lx="None", fact_guess_chi="None", **base) == name
+    assert GutzwillerCaseDirName(fact_guess_Lx=13, **base) == name[:-1] + "_guessLx_16/"
+    assert GutzwillerCaseDirName(fact_guess_Lx="20", fact_guess_sector_chi=64, fact_guess_chi=256, fact_max_sweeps=30,
+                                 **base) == name[:-1] + "_fsweeps_30_guessLx_20_guesschi0_64_guesschi_256/"
+
+
+@pytest.mark.parametrize("route", [dict(gutz_method="temfpy"), dict(bc_MPS="finite", virtual_parity=None)],
+                         ids=["temfpy", "finite"])
+def test_fit_initial_guess_settings_need_the_factorized_imps(route):
+    from Main import GutzwillerCaseDirName
+    base = dict(main_results_dir="R/", Lx=2, Ly=9, chi_max=2500, flux=1.0, geometry="YC", gs_manifold_index=0,
+                model_type="Dirac", norm_magz=0.0, monopole_Q=0, virtual_parity=0, gutz_method="factorized",
+                bc_MPS="infinite")
+    base.update(route)
+    GutzwillerCaseDirName(fact_guess_Lx=12, **base)   # the default is fine anywhere
+    for setting in (dict(fact_guess_Lx=16), dict(fact_guess_sector_chi=64), dict(fact_guess_chi=256)):
+        with pytest.raises(AssertionError, match="factorized projection of an iMPS"):
+            GutzwillerCaseDirName(**setting, **base)
+
+
+def test_fit_initial_guess_cylinder_length():
+    """fact_guess_Lx sets the shorter guess cylinder: at least that many columns, an even number of unit cells, cut in
+    the middle; the long cylinders of the unit cell do not change"""
+    spec = G.TriangularGutzwillerSpec("YC", "Dirac")
+    site = FermionSite(conserve="N")
+    Lx, Ly, factor = 2, 3, 4
+    trunc = {"chi_max": 8, "svd_min": 5e-7, "degeneracy_tol": 1e-12}
+    _, default, _ = G.GetFluxSlaterMPS(spec, Lx, Ly, True, site, trunc, "infinite", 0, flux=1.0, iMPS_Lx_factor=factor,
+                                       build_mps=False)
+    _, longer, _ = G.GetFluxSlaterMPS(spec, Lx, Ly, True, site, trunc, "infinite", 0, flux=1.0, iMPS_Lx_factor=factor,
+                                      build_mps=False, fact_guess_Lx=13)
+    assert default["n_guess"] == 6 and longer["n_guess"] == 8   # 12 and 16 columns
+    cell = longer["sites_per_cell"]
+    assert longer["C_guess_short"].shape == (8 * cell, 8 * cell)
+    assert longer["C_guess_long"].shape == (9 * cell, 9 * cell)
+    assert longer["cut_guess"] == 4 * cell
+    for key in ("C_short", "C_long", "cut"):
+        assert np.array_equal(default[key], longer[key])
+
+
+@pytest.mark.parametrize("caps, expected", [((None, None), (4, 16)), ((2, 8), (2, 8)), ((64, 512), (4, 16))],
+                         ids=["default", "set", "above_the_fit"])
+def test_fit_initial_guess_bond_dimensions(imps_chains, monkeypatch, tmp_path, caps, expected):
+    """the guess's sector and projected bond dimensions are the inputs (default 32 / 128), at most those of the fit"""
+    from factorized_gutzwiller import infinite as fg_inf
+    Lx, Ly, factor, spec, site, C_data = imps_chains
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def record(C_short, C_long, cell, cut, chi0, chi_P, Ly, split=None):
+        seen.update(chi0=chi0, chi_P=chi_P)
+        raise Stop
+
+    monkeypatch.setattr(fg_inf, "initial_imps_from_finite", record)
+    with pytest.raises(Stop):
+        # fit chi 16, sector chi 4: the default caps 32 / 128 are above them
+        G.FactorizedGutzwillerProjectionInfinite(C_data, Ly, 16, 4, 1e-7, 0, str(tmp_path) + "/",
+                                                 guess_sector_chi_max=caps[0], guess_chi_max=caps[1])
+    assert (seen["chi0"], seen["chi_P"]) == expected
+
+
+def test_fit_initial_guess_inputs_reach_the_cluster_job():
+    """the three inputs are parsed (None by default), left out of the Kagome run, and passed by the condor submit file
+    in the order of the input list"""
+    import re
+    from pathlib import Path
+    import ClusterInputConfigurations as CIC
+    names = ("fact_guess_Lx", "fact_guess_sector_chi", "fact_guess_chi")
+    parser = CIC.build_parser(CIC.gutzwiller_input_params)
+    required = ["--Lx", "2", "--Ly", "9", "--chi_max", "100", "--flux", "1", "--geometry", "YC", "--bc_MPS", "infinite",
+                "--gs_manifold_index", "0", "--model_type", "Dirac", "--norm_magz", "0", "--monopole_Q", "0",
+                "--svd_min", "None"]
+    args = vars(parser.parse_args(required))
+    assert all(args[name] is None for name in names)
+    args = vars(parser.parse_args(required + ["--fact_guess_Lx", "20", "--fact_guess_sector_chi", "None",
+                                              "--fact_guess_chi", "256"]))
+    assert (args["fact_guess_Lx"], args["fact_guess_sector_chi"], args["fact_guess_chi"]) == (20, None, 256)
+    assert not set(names) & {p[0] for p in CIC.kagome_gutzwiller_input_params}
+
+    sub = (Path(__file__).parent / "JobUtilities" / "SendJobsGutzwiller.sub").read_text()
+    queue = re.search(r"^queue (.*) from", sub, re.M).group(1).split(", ")
+    arguments = re.findall(r"--(\w+) \$\((\w+)\)", re.search(r"^arguments = (.*)$", sub, re.M).group(1))
+    expected = [p[0] for p in CIC.gutzwiller_input_params]
+    # the submit file calls chi_max chi (argparse takes the unique prefix)
+    assert [("chi_max" if q == "chi" else q) for q in queue] == expected + ["case_folder_name"]
+    assert [("chi_max" if a == "chi" else a) for a, _ in arguments] == expected
+    assert all(a == v for a, v in arguments)
+
+
+def _cluster_job(tmp_path, monkeypatch, chi_max=32, **kwargs):
+    """the whole pipeline as a cluster job (results in the working directory): a YC4 factorized iMPS"""
+    import matplotlib.pyplot as plt
+    monkeypatch.setattr(G, "local", False)
+    monkeypatch.chdir(tmp_path)
+    try:
+        G.SpinonTriangularLatticeMeanFieldGutzwillerProjection(4, "YC", "infinite", 0, "Dirac", Lx=2, chi_max=chi_max,
+                                                               gutz_method="factorized", fact_max_sweeps=2, **kwargs)
+    finally:
+        plt.close("all")
+
+
+def test_fit_initial_guess_inputs_reach_the_fit(tmp_path, monkeypatch):
+    """the guess cylinders and bond dimensions of the diagnostics are the inputs (default caps 32 / 128 would give
+    the fit's 16 / 32)"""
+    import json
+    _cluster_job(tmp_path, monkeypatch, virtual_parity=1, fact_guess_Lx=13, fact_guess_sector_chi=8, fact_guess_chi=16)
+    diag = json.loads((tmp_path / G.FACTORIZED_DIAGNOSTICS_FILE).read_text())
+    assert diag["guess_columns"] == [16, 18]
+    assert (diag["guess_sector_chi_max"], diag["guess_chi_max"]) == (8, 16)
+
+
+def test_too_small_initial_guess_is_reported(tmp_path, monkeypatch):
+    """a guess too small to hold the odd c sector (YC4, fit chi 16, guess chi 4 / 8) stops with a clear error, not a
+    division by the zero norm of the starting environment"""
+    with pytest.raises(ValueError, match="starting state has no weight there"):
+        _cluster_job(tmp_path, monkeypatch, chi_max=16, virtual_parity=1, fact_guess_sector_chi=4, fact_guess_chi=8)

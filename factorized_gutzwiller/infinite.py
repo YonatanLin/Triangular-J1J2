@@ -234,13 +234,21 @@ class _BraKetVariationalApplyMPO(VariationalApplyMPO):
                    ket.get_B(L - 1, 'B').get_leg('vR').conj()], ['vL*', 'wL', 'vL'])
         self.env = MPOEnvironment(bra, U_MPO, ket, init_LP=LP, init_RP=RP, age_LP=0, age_RP=0,
                                   start_env_sites=0)
+        def normalized(env, side):
+            norm = npc.norm(env)
+            if norm == 0:
+                # e.g. a starting state of too small a bond dimension to hold the requested c parity sector
+                raise ValueError(f"the {side} environment of the starting iMPS vanishes in the c parity sector of "
+                                 f"c_mask: the starting state has no weight there (raise its bond dimensions)")
+            return env / norm
+
         for _ in range(n_cells):
             for j in range(L):
                 LP = self.env._contract_LP(j, LP)
-            LP = LP / npc.norm(LP)
+            LP = normalized(LP, "left")
             for j in reversed(range(L)):
                 RP = self.env._contract_RP(j, RP)
-            RP = RP / npc.norm(RP)
+            RP = normalized(RP, "right")
         self.env.clear()
         self.env.set_LP(0, LP, age=n_cells * L)
         self.env.set_RP(L - 1, RP, age=n_cells * L)

@@ -25,6 +25,7 @@ from WaveFunctionProperties import (plot_structure_factor, ComputeMomentumSpaceS
                                     CalculateSpinSpinCorrelations, plot_scalar_spin_chirality, SpinComponentsOutput,
                                     WrapAroundCylinder)
 from ResultsIO import MPS_LATTICE_FILE
+from iMPSCanonicalForm import CanonicalFormInfinite2
 from Main import (AbsMagzFromNormMagz, BuildTriangularLattice, TriangularXC, LxInfiniteMPSCorrelations,
                   CreateGutzwillerCaseDir, CreateKagomeGutzwillerCaseDir, PlotLattice, PrintCouplings, ImshowMatrix, SaveSimulationOutput,
                   calculateStructureFactorAtSpecialPoints, getTriangularLatticeSpecielBzPoints, KagomeSpecialBzPoints,
@@ -188,7 +189,9 @@ def iMPSAbrikosovPH(psi, virtual_parity):
         f"infinite abrikosov_ph needs temfpy >= 0.3.3, found {temfpy.__version__}"
     gutz.abrikosov_ph(psi, inplace=True, parity=virtual_parity, return_canonical=False)
     psi.canonical_form_infinite1()
-    psi.canonical_form_infinite2(tol=iMPS_canonical_form_tol)
+    # tenpy's canonical_form_infinite2 with a capped, logged fixed point loop (identical when it converges within the
+    # cap), retried with a larger Krylov space and at most a bounded relaxed tolerance when it stalls
+    CanonicalFormInfinite2(psi, iMPS_canonical_form_tol)
 
 
 def isEdgeMode(abs_state, side, eps=0.01):

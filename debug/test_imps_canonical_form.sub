@@ -1,0 +1,19 @@
+# Runs test_imps_canonical_form.py on the cluster (tenpy 1.1.0 there, the hooks of iMPSCanonicalForm depend on tenpy's
+# canonical_form_infinite2 internals). Submit with condor_submit debug/test_imps_canonical_form.sub; the pytest report
+# goes to root_dir/test_imps_canonical_form.out
+code_dir = /srv01/technion/yonlin/scripts/Triangular-J1J2
+root_dir = /storage/ph_keselman/yonlin/TriangularJ1J2
+executable = /Local/ph_keselman/anaconda3/envs/tenpy/bin/python
+arguments = -m pytest $(code_dir)/test_imps_canonical_form.py -v -p no:cacheprovider
+
+log = $(root_dir)/test_imps_canonical_form.log
+output = $(root_dir)/test_imps_canonical_form.out
+error = $(root_dir)/test_imps_canonical_form.err
+
+request_cpus = 1
+request_memory = 4096
+
+Initialdir = $(code_dir)
+universe = vanilla
+
+queue

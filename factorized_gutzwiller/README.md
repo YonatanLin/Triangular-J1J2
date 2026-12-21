@@ -64,6 +64,15 @@ sector gets a TeMFpy MPS with bond dimension `sector_chi_max` (default `ceil(sqr
 projected MPS has bond dimension `chi_max`. Finite MPS, no pairing. The case dir gets `_fact_chi0_<chi0>`
 and `factorized_diagnostics.json`.
 
+Restart checkpoints (`checkpoint.py`): the stages before the fit are pickled to the case dir as
+`factorized_checkpoint_<stage>.pkl`. For a finite MPS that is the sector MPS and the zip-up starting state
+(`sector_mps`, `zipup`). For an iMPS it is the sector iMPS and the fit's initial guess (`sector_imps`,
+`initial_guess`). A restarted job (held, then released) loads them instead of rebuilding them. It gives
+the same projected state as an uninterrupted run (`test_factorized_checkpoint.py`). Each file is keyed by
+the stage's inputs and a fingerprint of C, which tolerates rounding. A file of other inputs is ignored and
+overwritten. The files are deleted once the job's results are saved. The fit itself is not checkpointed: a
+restart redoes all its sweeps. `diag["resumed_from_checkpoint"]` lists the stages that were loaded.
+
 ## Infinite cylinders (prototype, `infinite.py`)
 
 Not wired into the pipeline. Sector iMPS from `slater.C_to_iMPS` (bond dimension chi0), the up sector and

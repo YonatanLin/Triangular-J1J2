@@ -2085,7 +2085,8 @@ def FactorizedSectorCorrelationMatrices(C, tol=spin_symmetry_tol):
     return C_up, C_up
 
 
-def FactorizedGutzwillerProjection(C, chi_max, sector_chi_max, svd_min, results_dir, max_sweeps=10, tol=1e-10):
+def FactorizedGutzwillerProjection(C, chi_max, sector_chi_max, svd_min, results_dir, max_sweeps=10, tol=1e-10,
+                                   checkpoint_dir=None):
     """
         Gutzwiller projection of the U(1) mean field state of the particle-hole correlation matrix C (finite chain) by
         the factorized route (factorized_gutzwiller): one Slater MPS per spin sector with bond dimension sector_chi_max
@@ -2093,6 +2094,8 @@ def FactorizedGutzwillerProjection(C, chi_max, sector_chi_max, svd_min, results_
         forms the interleaved 2L-site MPS. Spin symmetric mean field states at zero magnetization only, one sector MPS
         for both spins (FactorizedSectorCorrelationMatrices, raises otherwise). Returns the normalized, Sz conserving MPS (the basis of
         temfpy.gutzwiller.abrikosov_ph) and saves the diagnostics to results_dir/FACTORIZED_DIAGNOSTICS_FILE.
+        checkpoint_dir: restart checkpoints (factorized_gutzwiller.checkpoint) of the sector MPS and of the zip-up
+                        starting state of the fit, None: off.
     """
     import json
     from factorized_gutzwiller import projected_spin_mps_from_C
@@ -2101,7 +2104,7 @@ def FactorizedGutzwillerProjection(C, chi_max, sector_chi_max, svd_min, results_
     C_up, C_down = FactorizedSectorCorrelationMatrices(C)
     sector_trunc = {"chi_max": sector_chi_max, "svd_min": svd_min, "degeneracy_tol": 1e-12}
     psi, diag = projected_spin_mps_from_C(C_up, C_down, sector_trunc, chi_P=chi_max, method="fit",
-                                          max_sweeps=max_sweeps, tol=tol)
+                                          max_sweeps=max_sweeps, tol=tol, checkpoint_dir=checkpoint_dir)
     diag["sector_chi_max"] = sector_chi_max
     print(f"factorized Gutzwiller projection: N_up={diag['N_up']}, N_down={diag['N_dn']}, sector chi "
           f"{diag['chi0_up']}/{diag['chi0_dn']} (max {sector_chi_max}), projected chi {diag['chi_P']} (max {chi_max}), "
@@ -2112,7 +2115,8 @@ def FactorizedGutzwillerProjection(C, chi_max, sector_chi_max, svd_min, results_
 
 
 def FactorizedGutzwillerProjectionInfinite(C_data, Ly, chi_max, sector_chi_max, svd_min, virtual_parity, results_dir,
-                                           max_sweeps=20, tol=1e-8, guess_sector_chi_max=None, guess_chi_max=None):
+                                           max_sweeps=20, tol=1e-8, guess_sector_chi_max=None, guess_chi_max=None,
+                                           checkpoint_dir=None):
     """
         Gutzwiller projection of the U(1) mean field iMPS by the factorized route (factorized_gutzwiller.infinite):
         one Slater iMPS per spin sector with bond dimension sector_chi_max (ResolveSectorChiMax), cut from the long
@@ -2125,10 +2129,14 @@ def FactorizedGutzwillerProjectionInfinite(C_data, Ly, chi_max, sector_chi_max, 
         charge), whose parity is the fermion parity kept by iMPSAbrikosovPH on the virtual legs. Zero magnetization
         and a spin symmetric mean field state only (FactorizedSectorCorrelationMatrices, raises otherwise): one sector
         iMPS serves both spins. Returns the canonical, Sz conserving iMPS and saves the diagnostics to results_dir/FACTORIZED_DIAGNOSTICS_FILE.
+        checkpoint_dir: restart checkpoints (factorized_gutzwiller.checkpoint) of the sector iMPS and of the fit's
+                        initial guess: pickled there once built, and loaded instead of rebuilt by a rerun with the same
+                        inputs, which then gives the same iMPS. None: off.
     """
     import json
     import time
     from factorized_gutzwiller import infinite as fg_inf
+    from factorized_gutzwiller.checkpoint import StageCheckpoint, matrix_fingerprint
 
     sector_chi_max = ResolveSectorChiMax(sector_chi_max, chi_max, "infinite")
     cell = C_data["sites_per_cell"] // 2   # spin sites per unit cell
@@ -2138,8 +2146,16 @@ def FactorizedGutzwillerProjectionInfinite(C_data, Ly, chi_max, sector_chi_max, 
     # spin symmetric (checked) at zero magnetization: one sector iMPS for both spins
     (C_sector_short, _), (C_sector_long, _) = (FactorizedSectorCorrelationMatrices(C_data[k])
                                                for k in ("C_short", "C_long"))
-    psi_sector, error = fg_inf.sector_imps(C_sector_short, C_sector_long, sector_chi_max, cell, C_data["cut"] // 2,
-                                           svd_min=svd_min)
+    checkpoint = StageCheckpoint(checkpoint_dir)
+    sector_key = {"C_short": matrix_fingerprint(C_data["C_short"]), "C_long": matrix_fingerprint(C_data["C_long"]),
+                  "sector_chi_max": int(sector_chi_max), "svd_min": float(svd_min), "cell": int(cell),
+                  "cut": int(C_data["cut"])}
+
+    def BuildSectorIMPS():
+        psi, err = fg_inf.sector_imps(C_sector_short, C_sector_long, sector_chi_max, cell, C_data["cut"] // 2,
+                                      svd_min=svd_min)
+        return psi, str(err)
+    psi_sector, error = checkpoint.get_or_build("sector_imps", sector_key, BuildSectorIMPS)
     diag.update({"chi0": max(psi_sector.chi), "C_to_iMPS_error": str(error)})
     sector_data = fg_inf.SectorCellData(psi_sector, psi_sector.copy())
     if sector_data.Nu != sector_data.Nd:
@@ -2152,9 +2168,18 @@ def FactorizedGutzwillerProjectionInfinite(C_data, Ly, chi_max, sector_chi_max, 
     guess_sector_cap, guess_cap = FactGuessChiCaps(guess_sector_chi_max, guess_chi_max)
     guess_sector_chi = min(sector_chi_max, guess_sector_cap)
     guess_chi = min(chi_max, guess_cap)
-    guess, guess_error, _ = fg_inf.initial_imps_from_finite(C_data["C_guess_short"], C_data["C_guess_long"], cell,
-                                                            C_data["cut_guess"] // 2, guess_sector_chi, guess_chi, Ly,
-                                                            split=FactorizedSectorCorrelationMatrices)
+    guess_key = {"C_guess_short": matrix_fingerprint(C_data["C_guess_short"]),
+                 "C_guess_long": matrix_fingerprint(C_data["C_guess_long"]), "cell": int(cell),
+                 "cut_guess": int(C_data["cut_guess"]), "guess_sector_chi": int(guess_sector_chi),
+                 "guess_chi": int(guess_chi), "Ly": int(Ly)}
+
+    def BuildInitialGuess():
+        imps, err, _ = fg_inf.initial_imps_from_finite(C_data["C_guess_short"], C_data["C_guess_long"], cell,
+                                                       C_data["cut_guess"] // 2, guess_sector_chi, guess_chi, Ly,
+                                                       split=FactorizedSectorCorrelationMatrices)
+        return imps, str(err)
+    guess, guess_error = checkpoint.get_or_build("initial_guess", guess_key, BuildInitialGuess)
+    diag["resumed_from_checkpoint"] = list(checkpoint.loaded)
     diag.update({"guess_columns": [C_data["n_guess"] * cell // Ly, (C_data["n_guess"] + 1) * cell // Ly],
                  "guess_sector_chi_max": guess_sector_chi, "guess_chi_max": guess_chi,
                  "guess_MPS_to_iMPS_error": str(guess_error)})
@@ -2301,13 +2326,14 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
         if factorized:
             if finite:
                 psi_projected = FactorizedGutzwillerProjection(C, chi_max, sector_chi_max, svd_min,
-                                                               parity_results_dir,
+                                                               parity_results_dir, checkpoint_dir=parity_results_dir,
                                                                **FactMaxSweepsKwargs(fact_max_sweeps))
             else:
                 psi_projected = FactorizedGutzwillerProjectionInfinite(C, Ly, chi_max, sector_chi_max, svd_min,
                                                                        parity, parity_results_dir,
                                                                        guess_sector_chi_max=fact_guess_sector_chi,
                                                                        guess_chi_max=fact_guess_chi,
+                                                                       checkpoint_dir=parity_results_dir,
                                                                        **FactMaxSweepsKwargs(fact_max_sweeps))
         else:
             # the projection is in place: all but the last parity project a copy, the last one the Slater state
@@ -2330,6 +2356,10 @@ def SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, Lx=
         SaveProjectedGutzwillerState(psi_projected, spec, fermion_lat, spin_site, bc_MPS, parity_results_dir,
                                      particle_hole, factorized and not finite, jastrow_nn_zz, jastrow_chi_max,
                                      jastrow_nn_xy, jastrow_trotter_res)
+        if factorized:
+            # the results are saved: the restart checkpoints of the projection are no longer needed
+            from factorized_gutzwiller.checkpoint import remove_checkpoints
+            remove_checkpoints(parity_results_dir)
         del psi_projected
 
 

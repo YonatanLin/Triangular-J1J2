@@ -588,12 +588,14 @@ def projected_spin_mps(t_up, t_dn, N_up, N_dn, sector_trunc, chi_P, method="fit"
 
 
 def projected_spin_mps_from_C(C_up, C_dn, sector_trunc, chi_P, method="fit", chi_temp=None, max_sweeps=10,
-                              tol=1e-10, track_memory=True, conserve="Sz", projector_tol=1e-8):
+                              tol=1e-10, track_memory=True, conserve="Sz", projector_tol=1e-8, checkpoint_dir=None):
     """``projected_spin_mps`` from the two sector correlation matrices ``C_sigma[i, j] = <c^dag_{j sigma}
     c_{i sigma}>`` (L x L, MPS site order) of Slater determinants, e.g. those of an existing mean-field
     code that already handles the filling, zero modes and magnetization.  N_sigma = tr C_sigma, and
     both must be projectors (checked to ``projector_tol``) with N_up + N_dn = L.  Passing the same array for
-    both builds one sector MPS and uses a copy of it for the down sector (identical sectors, spin symmetric)."""
+    both builds one sector MPS and uses a copy of it for the down sector (identical sectors, spin symmetric).
+    ``checkpoint_dir``: pickle the sector MPS and the zip-up MPS (the fit's starting state) there, and take them from
+    there when a previous run with the same inputs saved them (``checkpoint.StageCheckpoint``); None: off."""
     if method not in ("fit", "zipup"):
         raise ValueError(f"unknown method {method!r}")
     same_sectors = C_dn is C_up
@@ -618,20 +620,30 @@ def projected_spin_mps_from_C(C_up, C_dn, sector_trunc, chi_P, method="fit", chi
         tracemalloc.start()
         tracemalloc.reset_peak()
     return _project_sectors(C_up, C_dn, N_up, sector_trunc, chi_P, method, chi_temp, max_sweeps, tol,
-                            track_memory, conserve, time.perf_counter())
+                            track_memory, conserve, time.perf_counter(), checkpoint_dir=checkpoint_dir)
 
 
 def _project_sectors(C_up, C_dn, N_up, sector_trunc, chi_P, method, chi_temp, max_sweeps, tol, track_memory,
-                     conserve, t0):
+                     conserve, t0, checkpoint_dir=None):
+    from .checkpoint import StageCheckpoint, matrix_fingerprint
     if isinstance(sector_trunc, dict):
         trunc_up = trunc_dn = sector_trunc
     else:
         trunc_up, trunc_dn = sector_trunc
     chi_temp = chi_temp or 2 * chi_P
     diag = {"timings": {}, "N_up": int(N_up), "N_dn": int(C_up.shape[0] - N_up)}
-    psi_up = sector_mps(C_up, trunc_up)
+    same_sectors = (C_dn is C_up and trunc_dn is trunc_up)
+    checkpoint = StageCheckpoint(checkpoint_dir)
+    sector_key = {"C_up": matrix_fingerprint(C_up), "C_dn": None if same_sectors else matrix_fingerprint(C_dn),
+                  "trunc_up": dict(trunc_up), "trunc_dn": dict(trunc_dn), "N_up": int(N_up)}
+
+    def build_sectors():
+        up = sector_mps(C_up, trunc_up)
+        return up, (None if same_sectors else sector_mps(C_dn, trunc_dn))
+    psi_up, psi_dn = checkpoint.get_or_build("sector_mps", sector_key, build_sectors)
     # the same correlation matrix and truncation for both sectors: one sector MPS
-    psi_dn = psi_up.copy() if (C_dn is C_up and trunc_dn is trunc_up) else sector_mps(C_dn, trunc_dn)
+    if same_sectors:
+        psi_dn = psi_up.copy()
     sd = SectorData(psi_up, psi_dn, N_up)
     diag["timings"]["sectors"] = time.perf_counter() - t0
     diag["chi0_up"], diag["chi0_dn"] = sd.chi_up, sd.chi_dn
@@ -639,9 +651,13 @@ def _project_sectors(C_up, C_dn, N_up, sector_trunc, chi_P, method, chi_temp, ma
     diag["sector_min_schmidt2_dn"] = _sector_discarded(psi_dn)
 
     t1 = time.perf_counter()
-    mps, log_norm, info = zipup_project(psi_up, psi_dn, N_up, chi_temp, chi_P=chi_P, sector_data=sd,
-                                        return_info=True)
+    # the zip-up (the fit's starting state) depends on the sectors and on chi_temp, chi_P
+    zipup_key = dict(sector_key, chi_temp=int(chi_temp), chi_P=int(chi_P))
+    mps, log_norm, info = checkpoint.get_or_build(
+        "zipup", zipup_key,
+        lambda: zipup_project(psi_up, psi_dn, N_up, chi_temp, chi_P=chi_P, sector_data=sd, return_info=True))
     diag["timings"]["zipup"] = time.perf_counter() - t1
+    diag["resumed_from_checkpoint"] = list(checkpoint.loaded)
     diag.update(info)
     diag["log_norm_zipup"] = log_norm
     if method == "fit":

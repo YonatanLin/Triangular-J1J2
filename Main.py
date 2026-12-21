@@ -1127,15 +1127,21 @@ def AddFluxXYCoupling(model, J_xy, u1, u2, dx, theta, couplings_list):
     AddAndTrackCoupling(model, strength, u1, "Sp", u2, "Sm", dx, couplings_list, plus_hc=True)
 
 
-def GenerateJ1J2SpinModel(J2, Delz, lat, theta=None):
+def GenerateJ1J2SpinModel(J2, Delz, lat, theta=None, J1_e2=None):
     """ the XXZ J1J2 model on the nearest and next nearest neighbors of lat, J1 = 1.
         theta: None for the model without flux (real); a float (also 0.0) for the model with the flux theta through
         the cylinder (axis 1 of lat), the xy terms across the boundary twisted (AddFluxXYCoupling), complex at every
         theta. The flux insertion (FluxInsertion.py) uses theta = 0.0 for its zero flux, so that the MPO is the same
-        at every flux. """
+        at every flux.
+        J1_e2: None for the isotropic model; a float (also 1.0) for the NN coupling J1_e2 on the bonds around the YC
+        cylinder (e2) and J1 = 1 on the others (e1, e2 - e1), the NN terms added bond direction by bond direction
+        (_GenerateJ1J2BondSpinModel), so that the MPO is the same at every nonzero J1_e2 (the J1_e2 ramp of
+        FluxInsertion.py starts at 1.0). """
     J1 = 1.0
     assert(len(lat.pairs["nearest_neighbors"]) > 0 and
            len(lat.pairs["next_nearest_neighbors"]) > 0)
+    if J1_e2 is not None:
+        return _GenerateJ1J2BondSpinModel(J2, Delz, lat, theta, float(J1_e2))
     if theta is not None:
         return _GenerateJ1J2FluxSpinModel(J1, J2, Delz, lat, theta)
 
@@ -1158,6 +1164,50 @@ def GenerateJ1J2SpinModel(J2, Delz, lat, theta=None):
                                 nnn_couplings_list)
     J1J2_model.init_H_from_terms()
     return J1J2_model, nnn_couplings_list
+
+
+# the NN bonds of the YC spin lattice (BuildTriangularLattice), e2 = (0, 1) around the cylinder
+YC_NN_DXS = ((1, 0), (0, 1), (-1, 1))
+YC_CIRCUMFERENCE_DX = (0, 1)
+
+
+class _J1J2BondSpinModel(CouplingMPOModel):
+    """ the J1J2 model of _GenerateJ1J2BondSpinModel, its terms added in init_terms (tenpy builds H right after) from
+        the model parameters lattice, J2, Delz, theta (None: real) and J1_e2 """
+
+    def init_terms(self, model_params):
+        J2, Delz = model_params.get("J2", 0.0), model_params.get("Delz", 1.0)
+        theta, J1_e2 = model_params.get("theta", None), model_params.get("J1_e2", 1.0)
+        for u1, u2, dx in self.lat.pairs["nearest_neighbors"]:
+            J = J1_e2 if tuple(int(d) for d in dx) == YC_CIRCUMFERENCE_DX else 1.0
+            if theta is None:
+                AddAndTrackCoupling(self, 0.5 * J, u1, "Sp", u2, "Sm", dx, [], plus_hc=True)
+            else:
+                AddFluxXYCoupling(self, J, u1, u2, dx, theta, [])
+            AddAndTrackCoupling(self, J * Delz, u1, "Sz", u2, "Sz", dx, [])
+        self.nnn_couplings_list = []
+        if abs(J2) > 0.0:
+            for u1, u2, dx in self.lat.pairs["next_nearest_neighbors"]:
+                if theta is None:
+                    AddAndTrackCoupling(self, 0.5 * J2, u1, "Sp", u2, "Sm", dx, self.nnn_couplings_list,
+                                        plus_hc=True)
+                else:
+                    AddFluxXYCoupling(self, J2, u1, u2, dx, theta, self.nnn_couplings_list)
+                AddAndTrackCoupling(self, J2 * Delz, u1, "Sz", u2, "Sz", dx, [])
+
+
+def _GenerateJ1J2BondSpinModel(J2, Delz, lat, theta, J1_e2):
+    """ GenerateJ1J2SpinModel with J1_e2 on the NN bonds around the YC cylinder (YC_CIRCUMFERENCE_DX) and 1 on the
+        other NN bonds; theta None (real) or the flux, as there """
+    nn = sorted((int(u1), int(u2), tuple(int(d) for d in dx)) for u1, u2, dx in lat.pairs["nearest_neighbors"])
+    if nn != sorted((0, 0, dx) for dx in YC_NN_DXS):
+        raise ValueError("J1_e2 is implemented for the YC spin lattice, whose e2 bonds go around the cylinder")
+    if J1_e2 == 0.0:
+        raise ValueError("J1_e2 = 0 drops the e2 terms, the MPO would not be the one of the other J1_e2")
+    if theta is not None and lat.bc[1]:
+        raise ValueError("the flux through the cylinder needs a lattice periodic along axis 1")
+    model = _J1J2BondSpinModel({"lattice": lat, "J2": J2, "Delz": Delz, "theta": theta, "J1_e2": J1_e2})
+    return model, model.nnn_couplings_list
 
 
 def _GenerateJ1J2FluxSpinModel(J1, J2, Delz, lat, theta):

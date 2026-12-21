@@ -18,6 +18,11 @@ FluxInsertionJ1J2DMRG writes into its results directory:
     flux_<flux>pi/        the correlations (J1J2CorrelationsOutput), entanglement spectrum and, for an iMPS, the
                           transfer matrix spectrum at each accepted flux
 and, on the cluster, CreateTriangularFluxInput.py writes initial_psi_dir.txt, the path of the initial state.
+
+ramp = "J1_e2" ramps instead the NN coupling J1_e2 around the YC cylinder (Main.GenerateJ1J2SpinModel with J1_e2, no
+flux, the real model) from the isotropic 1.0 to J1_e2_max in steps of J1_e2_step, with the same adiabatic steps,
+checks, checkpoints and outputs: the files have the same names, the columns flux, flux_step, flux_dir of the scan
+are J1_e2, J1_e2_step, J1_e2_dir (RampScanColumns) and the directories J1_e2_<value>/ (RampDirName).
 """
 import copy
 import csv
@@ -54,10 +59,16 @@ FLUX_SCAN_COLUMNS = ["index", "flux", "flux_step", "E", "S_cut", "S_max", "max_c
 
 # the parameters of flux_params.json that a resumed run must share with the run it resumes (the others, e.g.
 # flux_max, flux_step, max_sweeps, chi_max and the adiabaticity thresholds, may change between the two)
-PHYSICAL_PARAMS = ("lattice", "geometry", "Lx", "Ly", "bc", "bc_MPS", "conserve", "J2", "Delz", "initial_psi_dir")
+PHYSICAL_PARAMS = ("lattice", "geometry", "Lx", "Ly", "bc", "bc_MPS", "conserve", "J2", "Delz", "initial_psi_dir",
+                   "ramp")
 
 FLUX_TOL = 1e-10
 FLUX_STEP_DEFAULT = 0.1  # flux_step (units of pi), left out of the run directory name
+J1_E2_STEP_DEFAULT = 0.05  # J1_e2_step of the J1_e2 ramp, left out of the run directory name
+# the ramped parameters and their starting values (the isotropic model without flux)
+RAMP_START = {"flux": 0.0, "J1_e2": 1.0}
+# defaults of the PHYSICAL_PARAMS missing from the flux_params.json of the runs from before they existed
+PHYSICAL_PARAMS_DEFAULTS = {"ramp": "flux"}
 
 # exceptions of the DMRG of a flux step that reject the step (and refine it) instead of stopping the run: tenpy's
 # consistency checks (e.g. the truncation error above max_trunc_err) and an SVD that did not converge
@@ -85,6 +96,20 @@ warnings.simplefilter("always", FluxConvergenceWarning)
 def FluxDirName(flux):
     """ the directory of the outputs at flux (units of pi) inside the results directory """
     return f"flux_{flux:.6f}pi/"
+
+
+def RampDirName(ramp, value):
+    """ the directory of the outputs at value of the ramped parameter inside the results directory """
+    return FluxDirName(value) if ramp == "flux" else f"{ramp}_{value:.6f}/"
+
+
+def RampScanColumns(ramp):
+    """ the columns of flux_scan.csv of a ramp of ramp: FLUX_SCAN_COLUMNS with flux renamed """
+    return [col.replace("flux", ramp, 1) if col.startswith("flux") else col for col in FLUX_SCAN_COLUMNS]
+
+
+def RampLabel(ramp, value):
+    return f"flux {value} pi" if ramp == "flux" else f"{ramp} {value}"
 
 
 def FluxDMRGOptions(chi_max, max_sweeps, min_sweeps=2, max_E_err=1.0e-8, max_S_err=1.0e-5, svd_min=1.0e-7,
@@ -184,11 +209,13 @@ def _Csv(path, columns, row):
 
 
 def ReadFluxScan(results_dir):
-    """ flux_scan.csv of results_dir as a dict column: np.array (flux_dir as strings) """
+    """ flux_scan.csv of results_dir as a dict column: np.array (the directory column, flux_dir or J1_e2_dir, as
+        strings) """
     with open(os.path.join(results_dir, FLUX_SCAN_FILE), newline="") as f:
-        rows = list(csv.DictReader(f))
-    return {col: np.array([row[col] for row in rows]) if col == "flux_dir"
-            else np.array([float(row[col]) for row in rows]) for col in FLUX_SCAN_COLUMNS}
+        reader = csv.DictReader(f)
+        rows, columns = list(reader), reader.fieldnames
+    return {col: np.array([row[col] for row in rows]) if col.endswith("_dir")
+            else np.array([float(row[col]) for row in rows]) for col in columns}
 
 
 def _TruncateFluxScan(results_dir, max_flux):
@@ -205,9 +232,9 @@ def _TruncateFluxScan(results_dir, max_flux):
             csv.writer(f).writerows(kept)
 
 
-def _WriteStatus(results_dir, status, flux, detail=""):
+def _WriteStatus(results_dir, status, flux, detail="", ramp="flux"):
     with open(results_dir + FLUX_STATUS_FILE, "w") as f:
-        f.write(f"{status}\nlast accepted flux: {flux} pi\n{detail}\n")
+        f.write(f"{status}\nlast accepted {RampLabel(ramp, flux)}\n{detail}\n")
 
 
 def SaveCheckpoint(results_dir, state):
@@ -244,35 +271,46 @@ def LoadCheckpoint(results_dir):
     return None
 
 
-def FluxInsertionCaseDirName(spec, Lx, Ly, bc, bc_MPS, init_name, J2, Delz, chi_max, flux_step):
+def FluxInsertionCaseDirName(spec, Lx, Ly, bc, bc_MPS, init_name, J2, Delz, chi_max, flux_step, ramp="flux",
+                             J1_e2_step=J1_E2_STEP_DEFAULT):
     """ (geometry dir, params dir) of a flux insertion, as the DMRG case directories:
         <bc_MPS>_init_<init_name>_J2_<J2>[_Delz_<Delz>]_chi_<chi_max>[_dflux_<flux_step>]/, Delz and flux_step only
         when not the defaults (DEFAULT_DELZ, FLUX_STEP_DEFAULT). init_name: a short name of the initial state, given by
-        hand (its path is in INITIAL_PSI_DIR_FILE of the directory, CreateTriangularFluxCaseDir). """
+        hand (its path is in INITIAL_PSI_DIR_FILE of the directory, CreateTriangularFluxCaseDir).
+        The J1_e2 ramp: _rampJ1e2[_dJ1e2_<J1_e2_step>] in place of _dflux_ (J1_e2_step when not J1_E2_STEP_DEFAULT). """
+    if ramp not in RAMP_START:
+        raise ValueError(f"ramp must be one of {list(RAMP_START)}, got {ramp!r}")
     geometry_dir = (TriangularGeometryDirName(Lx, Ly, bc, spec.geometry) if isinstance(spec, TriangularDMRGSpec)
                     else f"Kagome_Lx_{Lx}_Ly_{Ly}/")
     params_dir = f"{bc_MPS}_init_{init_name}_J2_{J2}"
     if not IsDefaultDelz(Delz):
         params_dir += f"_Delz_{Delz}"
     params_dir += f"_chi_{chi_max}"
-    if abs(float(flux_step) - FLUX_STEP_DEFAULT) > FLUX_TOL:
+    if ramp == "J1_e2":
+        params_dir += "_rampJ1e2"
+        if abs(float(J1_e2_step) - J1_E2_STEP_DEFAULT) > FLUX_TOL:
+            params_dir += f"_dJ1e2_{J1_e2_step}"
+    elif abs(float(flux_step) - FLUX_STEP_DEFAULT) > FLUX_TOL:
         params_dir += f"_dflux_{flux_step}"
     return geometry_dir, params_dir + "/"
 
 
-def FluxInsertionResultsDir(spec, Lx, Ly, bc, bc_MPS, init_name, J2, Delz, chi_max, flux_step):
+def FluxInsertionResultsDir(spec, Lx, Ly, bc, bc_MPS, init_name, J2, Delz, chi_max, flux_step, ramp="flux",
+                            J1_e2_step=J1_E2_STEP_DEFAULT):
     """ the local results directory of the flux insertion (on the cluster the run directory, ./) """
     return (glob_results_dir + spec.local_results_dir_name + "FluxInsertion/" +
-            "".join(FluxInsertionCaseDirName(spec, Lx, Ly, bc, bc_MPS, init_name, J2, Delz, chi_max, flux_step)))
+            "".join(FluxInsertionCaseDirName(spec, Lx, Ly, bc, bc_MPS, init_name, J2, Delz, chi_max, flux_step, ramp,
+                                             J1_e2_step)))
 
 
 def CreateTriangularFluxCaseDir(main_results_dir, Lx, Ly, bc, bc_MPS, geometry, initial_psi_dir, init_name, J2,
-                                chi_max, Delz=DEFAULT_DELZ, flux_step=FLUX_STEP_DEFAULT, **_):
+                                chi_max, Delz=DEFAULT_DELZ, flux_step=FLUX_STEP_DEFAULT, ramp="flux",
+                                J1_e2_step=J1_E2_STEP_DEFAULT, **_):
     """ the cluster run directory of a triangular flux insertion, main_results_dir + FluxInsertionCaseDirName, created
         (CreateTriangularFluxInput.py) with the path of the initial state in its INITIAL_PSI_DIR_FILE; the other run
         parameters are not in the name """
     results_dir = main_results_dir + "".join(FluxInsertionCaseDirName(
-        TriangularDMRGSpec(geometry), Lx, Ly, bc, bc_MPS, init_name, J2, Delz, chi_max, flux_step))
+        TriangularDMRGSpec(geometry), Lx, Ly, bc, bc_MPS, init_name, J2, Delz, chi_max, flux_step, ramp, J1_e2_step))
     Path(results_dir).mkdir(parents=True, exist_ok=True)
     with open(results_dir + INITIAL_PSI_DIR_FILE, "w") as f:
         f.write(str(initial_psi_dir) + "\n")
@@ -282,9 +320,11 @@ def CreateTriangularFluxCaseDir(main_results_dir, Lx, Ly, bc, bc_MPS, geometry, 
 class _FluxRun:
     """ The state of a flux insertion between the steps of FluxInsertionJ1J2DMRG """
 
-    def __init__(self, spec, lat, lat_for_corr, fig_lat, J2, Delz, results_dir, save_correlations, n_tm_eigs):
+    def __init__(self, spec, lat, lat_for_corr, fig_lat, J2, Delz, results_dir, save_correlations, n_tm_eigs,
+                 ramp="flux"):
         self.spec, self.lat, self.lat_for_corr, self.fig_lat = spec, lat, lat_for_corr, fig_lat
         self.J2, self.Delz = J2, Delz
+        self.ramp = ramp
         self.results_dir = results_dir
         self.save_correlations = save_correlations
         self.n_tm_eigs = n_tm_eigs
@@ -292,7 +332,7 @@ class _FluxRun:
     def run_dmrg(self, psi, flux, options, init_env_data=None):
         """ DMRG of the model at flux from psi (changed in place), from the environments init_env_data (iMPS);
             returns the engine and the energy (per site for an iMPS), warns if it did not converge """
-        model, _ = GenerateJ1J2SpinModel(self.J2, self.Delz, self.lat, theta=np.pi * flux)
+        model = self.model(flux)
         resume_data = {"init_env_data": init_env_data} if init_env_data else None
         options = copy.deepcopy(options)
         if psi.finite:
@@ -301,17 +341,23 @@ class _FluxRun:
         E, _ = eng.run()
         converged = bool(eng.is_converged())
         if not converged:
-            msg = (f"DMRG at flux {flux} pi not converged after {eng.sweeps} sweeps (max_sweeps "
+            msg = (f"DMRG at {RampLabel(self.ramp, flux)} not converged after {eng.sweeps} sweeps (max_sweeps "
                    f"{options['max_sweeps'] + 1}): Delta E = {eng.sweep_stats['Delta_E'][-1]:.2e}, Delta S = "
                    f"{eng.sweep_stats['Delta_S'][-1]:.2e}")
             print("WARNING: " + msg)
             warnings.warn(msg, FluxConvergenceWarning, stacklevel=2)
         return eng, float(np.real(E)), converged
 
+    def model(self, value):
+        """ the J1J2 model at value of the ramped parameter: the flux (units of pi) or J1_e2 (without flux) """
+        if self.ramp == "flux":
+            return GenerateJ1J2SpinModel(self.J2, self.Delz, self.lat, theta=np.pi * value)[0]
+        return GenerateJ1J2SpinModel(self.J2, self.Delz, self.lat, J1_e2=value)[0]
+
     def output(self, index, flux, flux_step, eng, E, converged, fidelity, infidelity_per_step2):
         """ the outputs of an accepted flux: its row of flux_scan.csv and its flux directory """
         psi = eng.psi
-        flux_dir = self.results_dir + FluxDirName(flux)
+        flux_dir = self.results_dir + RampDirName(self.ramp, flux)
         Path(flux_dir).mkdir(parents=True, exist_ok=True)
         _SaveEntanglementSpectrum(flux_dir, psi)
         minus_log_lambda = [np.nan, np.nan]
@@ -329,9 +375,9 @@ class _FluxRun:
         S_cut, S_max = _EntanglementEntropies(psi)
         stats = eng.sweep_stats
         row = [index, flux, flux_step, E, S_cut, S_max, int(max(psi.chi)), float(stats["max_trunc_err"][-1]),
-               eng.sweeps, int(converged), float(stats["Delta_E"][-1]), float(stats["Delta_S"][-1]), fidelity, infidelity_per_step2, *minus_log_lambda, FluxDirName(flux)]
-        _Csv(self.results_dir + FLUX_SCAN_FILE, FLUX_SCAN_COLUMNS, row)
-        print(f"flux {flux:.6f} pi: E = {E:.12f}, S = {S_cut:.6f}, fidelity {fidelity:.8f}, sweeps {eng.sweeps}, "
+               eng.sweeps, int(converged), float(stats["Delta_E"][-1]), float(stats["Delta_S"][-1]), fidelity, infidelity_per_step2, *minus_log_lambda, RampDirName(self.ramp, flux)]
+        _Csv(self.results_dir + FLUX_SCAN_FILE, RampScanColumns(self.ramp), row)
+        print(f"{RampLabel(self.ramp, f'{flux:.6f}')}: E = {E:.12f}, S = {S_cut:.6f}, fidelity {fidelity:.8f}, sweeps {eng.sweeps}, "
               f"converged {converged}")
 
     def verify_start(self, psi_start, flux, options, min_fidelity, what):
@@ -346,9 +392,9 @@ class _FluxRun:
         fidelity = Fidelity(psi_start, psi)
         if fidelity < min_fidelity:
             raise InitialStateNotConverged(
-                f"{what}: the DMRG at flux {flux} pi moved away from it (fidelity {fidelity:.6f} < {min_fidelity}); "
+                f"{what}: the DMRG at {RampLabel(self.ramp, flux)} moved away from it (fidelity {fidelity:.6f} < {min_fidelity}); "
                 f"it is not a converged ground state of this Hamiltonian")
-        print(f"{what} verified at flux {flux} pi: E = {E:.12f}, fidelity with it {fidelity:.8f}, {eng.sweeps} sweeps")
+        print(f"{what} verified at {RampLabel(self.ramp, flux)}: E = {E:.12f}, fidelity with it {fidelity:.8f}, {eng.sweeps} sweeps")
         return eng, E, converged, fidelity
 
 
@@ -363,7 +409,8 @@ def _RunParams(spec, Lx, Ly, bc, bc_MPS, conserve, J2, Delz, initial_psi_dir, **
 def _CheckResumeParams(results_dir, params):
     with open(results_dir + FLUX_PARAMS_FILE) as f:
         old = json.load(f)
-    diff = {k: (old.get(k), params[k]) for k in PHYSICAL_PARAMS if old.get(k) != params[k]}
+    old = {k: old.get(k, PHYSICAL_PARAMS_DEFAULTS.get(k)) for k in PHYSICAL_PARAMS}
+    diff = {k: (old[k], params[k]) for k in PHYSICAL_PARAMS if old[k] != params[k]}
     if diff:
         raise ValueError(f"{results_dir} has a flux insertion of other parameters (old, new): {diff}")
 
@@ -391,7 +438,8 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=N
                           conserve=True, chi_max=None, flux_max=2.0, flux_step=FLUX_STEP_DEFAULT, max_sweeps=5, min_sweeps=2, max_E_err=1.0e-8,
                           max_S_err=1.0e-5, svd_min=1.0e-7, max_sweeps_start=20, start_env_restart=10,
                           min_fidelity=0.95, min_start_fidelity=0.999, max_infidelity_ratio=10.0, infidelity_floor=1.0e-4, max_refinements=3,
-                          n_tm_eigs=10, save_correlations=True, results_dir=None, initial_psi_fname=None):
+                          n_tm_eigs=10, save_correlations=True, results_dir=None, initial_psi_fname=None, ramp="flux",
+                          J1_e2_max=2.0, J1_e2_step=J1_E2_STEP_DEFAULT):
     """
         Adiabatic insertion of the flux (units of pi) from 0 to flux_max through the cylinder of the J1J2 model on the
         lattice of spec (a DMRGLatticeSpec), from the converged zero flux state of initial_psi_dir.
@@ -420,6 +468,8 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=N
         a smaller flux_step or more max_sweeps after AdiabaticityLost, or a larger flux_max). Its environments are
         rebuilt and verified as the start.
         results_dir: None for ./ on the cluster, FluxInsertionResultsDir locally.
+        ramp: "flux", or "J1_e2" for the ramp of the NN coupling around the YC cylinder from 1.0 to J1_e2_max in steps
+              of J1_e2_step without flux (flux_max and flux_step unused), everything else as for the flux.
         init_name: the short name of the initial state in the run directory name (FluxInsertionCaseDirName); only the
                    local results directory uses it (on the cluster CreateTriangularFluxInput.py names the directory);
                    None: the directory name of initial_psi_dir.
@@ -431,11 +481,18 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=N
     lat = spec.lattice(site, Lx, Ly, bc_MPS, bc)
     if chi_max is None:
         raise ValueError("the flux insertion needs chi_max")
+    if ramp not in RAMP_START:
+        raise ValueError(f"ramp must be one of {list(RAMP_START)}, got {ramp!r}")
+    ramp_start = RAMP_START[ramp]
+    ramp_max, ramp_step = (flux_max, flux_step) if ramp == "flux" else (float(J1_e2_max), float(J1_e2_step))
+    if not (ramp_step > 0 and ramp_max > ramp_start):
+        raise ValueError(f"the {ramp} ramp goes up from {ramp_start}: need a positive step and a larger maximum, got "
+                         f"step {ramp_step}, maximum {ramp_max}")
     if results_dir is None:
         if init_name is None:
             init_name = Path(str(initial_psi_dir).rstrip("/\\")).name
         results_dir = "./" if not local else FluxInsertionResultsDir(spec, Lx, Ly, bc, bc_MPS, init_name, J2, Delz,
-                                                                     chi_max, flux_step)
+                                                                     chi_max, flux_step, ramp, J1_e2_step)
     Path(results_dir).mkdir(parents=True, exist_ok=True)
 
     params = _RunParams(spec, Lx, Ly, bc, bc_MPS, conserve, J2, Delz, initial_psi_dir, chi_max=chi_max,
@@ -444,7 +501,8 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=N
                         start_env_restart=start_env_restart, min_fidelity=min_fidelity,
                         min_start_fidelity=min_start_fidelity,
                         max_infidelity_ratio=max_infidelity_ratio, infidelity_floor=infidelity_floor,
-                        max_refinements=max_refinements, n_tm_eigs=n_tm_eigs, initial_psi_fname=initial_psi_fname)
+                        max_refinements=max_refinements, n_tm_eigs=n_tm_eigs, initial_psi_fname=initial_psi_fname,
+                        ramp=ramp, J1_e2_max=J1_e2_max, J1_e2_step=J1_e2_step)
     step_options = FluxDMRGOptions(chi_max, max_sweeps, min_sweeps, max_E_err, max_S_err, svd_min)
     start_options = FluxDMRGOptions(chi_max, max_sweeps_start, min_sweeps, max_E_err, max_S_err, svd_min,
                                     start_env=start_env_restart)
@@ -452,7 +510,7 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=N
     fig_lat, ax_lat = plt.subplots(figsize=(6, 5))
     PlotLattice(lat, ax_lat, additional_couplings_to_plot=GenerateJ1J2SpinModel(J2, Delz, lat, theta=0.0)[1])
     run = _FluxRun(spec, lat, CorrelationsLattice(spec, site, Lx, Ly, bc_MPS, bc, lat), fig_lat, J2, Delz,
-                   results_dir, save_correlations, n_tm_eigs)
+                   results_dir, save_correlations, n_tm_eigs, ramp)
 
     checkpoint = LoadCheckpoint(results_dir)
     if checkpoint is None:
@@ -464,7 +522,7 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=N
             json.dump(params, f, indent=4)
         psi_start = LoadPsi(initial_psi_dir, initial_psi_fname)
         _CheckInitialState(psi_start, lat, bc_MPS, conserve, initial_psi_dir)
-        flux, index, current_step, prev_norm = 0.0, 0, flux_step, None
+        flux, index, current_step, prev_norm = ramp_start, 0, ramp_step, None
         eng, E, converged, fidelity = run.verify_start(psi_start, flux, start_options, min_start_fidelity,
                                                        f"initial state of {initial_psi_dir}")
         run.output(index, flux, 0.0, eng, E, converged, fidelity, np.nan)
@@ -473,17 +531,17 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=N
     else:
         _CheckResumeParams(results_dir, params)
         flux, index = checkpoint["flux"], checkpoint["index"]
-        current_step, prev_norm = min(checkpoint["current_step"], flux_step), checkpoint["prev_infidelity_per_step2"]
+        current_step, prev_norm = min(checkpoint["current_step"], ramp_step), checkpoint["prev_infidelity_per_step2"]
         _TruncateFluxScan(results_dir, flux)
         eng, E, converged, fidelity = run.verify_start(checkpoint["psi"], flux, start_options, min_start_fidelity,
-                                                       f"checkpoint at flux {flux} pi")
+                                                       f"checkpoint at {RampLabel(ramp, flux)}")
         with open(results_dir + FLUX_PARAMS_FILE, "w") as f:
             json.dump(params, f, indent=4)
     psi, env_data = eng.psi, (eng.env.get_initialization_data() if not eng.psi.finite else None)
     del eng
-    _WriteStatus(results_dir, "running", flux)
+    _WriteStatus(results_dir, "running", flux, ramp=ramp)
 
-    for target in FluxGrid(flux, flux_max, flux_step):
+    for target in FluxGrid(flux, ramp_max, ramp_step):
         while flux < target - FLUX_TOL:
             step = min(current_step, target - flux)
             for refinement in range(max_refinements + 1):
@@ -500,15 +558,15 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=N
                                                     infidelity_floor)
                 if ok:
                     break
-                print(f"step {flux} -> {new_flux} pi rejected: {reason}")
+                print(f"step {RampLabel(ramp, flux)} -> {new_flux} rejected: {reason}")
                 _Csv(results_dir + FLUX_REJECTED_FILE, ["flux_from", "flux_to", "E", "fidelity", "converged", "reason"],
                      [flux, new_flux, E, fidelity, int(converged), reason])
                 del eng, psi_trial
                 step /= 2
             else:
-                detail = (f"the step from flux {flux} pi failed the adiabaticity check down to step {2 * step} pi "
-                          f"({reason}); the checkpoint holds flux {flux} pi")
-                _WriteStatus(results_dir, "adiabaticity_lost", flux, detail)
+                detail = (f"the step from {RampLabel(ramp, flux)} failed the adiabaticity check down to step "
+                          f"{2 * step} ({reason}); the checkpoint holds {RampLabel(ramp, flux)}")
+                _WriteStatus(results_dir, "adiabaticity_lost", flux, detail, ramp=ramp)
                 raise AdiabaticityLost(detail)
             index += 1
             prev_norm = (1.0 - fidelity) / step ** 2
@@ -519,9 +577,9 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=N
             del eng, psi_trial
             SaveCheckpoint(results_dir, {"psi": psi, "flux": flux, "index": index, "current_step": current_step,
                                          "prev_infidelity_per_step2": prev_norm, "params": params})
-            _WriteStatus(results_dir, "running", flux)
-        current_step = flux_step
-    _WriteStatus(results_dir, "done", flux)
+            _WriteStatus(results_dir, "running", flux, ramp=ramp)
+        current_step = ramp_step
+    _WriteStatus(results_dir, "done", flux, ramp=ramp)
     plt.close(fig_lat)
     return ReadFluxScan(results_dir)
 

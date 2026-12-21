@@ -102,7 +102,10 @@ flux_dmrg_input_params = [
     ("max_refinements", int, 3),
     ("n_tm_eigs", int, 10),
     ("save_correlations", parse_bool, True),
-    ("initial_psi_fname", optional_str, None)]
+    ("initial_psi_fname", optional_str, None),
+    ("ramp", str, "flux"),  # flux, or J1_e2: the NN coupling around the YC cylinder ramped up from 1 without flux
+    ("J1_e2_max", float, 2.0),  # the J1_e2 ramp: its last value
+    ("J1_e2_step", float, 0.05)]  # the J1_e2 ramp: its step, _dJ1e2_<step> in the run directory name when not 0.05
 
 postprocess_input_params = [
     ("results_dir", str),

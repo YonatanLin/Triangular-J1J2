@@ -751,14 +751,48 @@ def PlotStripesStructureFactors(output_dir=None, geometry_sizes=None, plot_mode=
     return fig
 
 
+SWEEP_STATS_FILE = "sweep_statistics.txt"
+SWEEP_STATS_COLUMNS = ("sweep", "E", "max_trunc_err", "max_E_trunc", "S", "max_S", "max_chi", "norm_err", "time")
+
+
+class SweepStatsDMRGEngine(dmrg.TwoSiteDMRGEngine):
+    """
+        TwoSiteDMRGEngine that appends the statistics of each sweep (SWEEP_STATS_COLUMNS of tenpy's sweep_stats) to
+        stats_path as soon as the sweep is done, so that they are kept if the job is killed. The file is never
+        overwritten: a restarted job adds a new block, which starts with a "# run started" line and again from the
+        first sweep (np.loadtxt reads all the blocks, skipping these lines).
+        max_trunc_err: the largest discarded weight (sum of the discarded Schmidt values squared) of a bond update in
+        the sweep; time: seconds since the start of the run.
+    """
+    def __init__(self, psi, model, options, stats_path, **kwargs):
+        super().__init__(psi, model, options, **kwargs)
+        self.stats_path = stats_path
+        self._append_stats(f"# run started {time.strftime('%Y-%m-%d %H:%M:%S')}; columns: "
+                           + " ".join(SWEEP_STATS_COLUMNS))
+
+    def _append_stats(self, line):
+        try:
+            with open(self.stats_path, "a") as f:
+                f.write(line + "\n")
+        except OSError as e:  # a full or disconnected disk shouldn't stop the DMRG
+            print(f"couldn't write to {self.stats_path}: {e}")
+
+    def status_update(self, *args, **kwargs):  # called by tenpy after each sweep (each N_sweeps_check sweeps)
+        super().status_update(*args, **kwargs)
+        self._append_stats(" ".join(f"{self.sweep_stats[key][-1]:.16g}" for key in SWEEP_STATS_COLUMNS))
+
+
 def RunDMRG(model, psi_init, dmrg_params=default_dmrg_params,
             plot_convergence=True, print_final_results=True,
             expected_energy=None, results_dir="", energies_fig_title=None):
     E_initial = model.H_MPO.expectation_value(psi_init)
     print("initial energy before dmrg: ", E_initial)
-    info = dmrg.run(psi_init, model, dmrg_params)
-    E_final = info['E']
-    stats = info['sweep_statistics']
+    assert dmrg_params.get("active_sites", 2) == 2, "only the two site DMRG is supported"
+    engine = SweepStatsDMRGEngine(psi_init, model, dmrg_params, results_dir + SWEEP_STATS_FILE)
+    E_final, _ = engine.run()
+    stats = engine.sweep_stats
+    info = {"E": E_final, "shelve": engine.shelve, "bond_statistics": engine.update_stats,
+            "sweep_statistics": stats}  # as dmrg.run
     energies = stats['E']
     sweeps = stats['sweep']
     if print_final_results:

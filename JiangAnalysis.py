@@ -10,6 +10,7 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.collections import LineCollection
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 from tenpy.networks.site import SpinHalfSite
 
@@ -72,17 +73,18 @@ def _state_label(results_dir):
     return label if jastrow in ("no Jastrow", name) else f"{label}, {jastrow}"
 
 
-def _LoadCorrelationsOnCylinder(results_dir):
+def _LoadCorrelationsOnCylinder(results_dir, lat=None):
     """
         <S_i.S_j> = 2 <SxSx> + <SzSz> (SxSx = SySy by U(1)) from the spin_components post-process
         (spin_corr_xx_x.csv, spin_corr_zz_x.csv), and the lattice of its sites (lattice.pkl). Not spin_corr_x.csv:
         in older runs it is on a different block of sites than lattice.pkl.
+        lat: the lattice of the correlations, for directories without lattice.pkl (not copied from the cluster).
     """
     results_dir = Path(results_dir)
     C_xx, C_zz = (np.loadtxt(results_dir / CORR_FILES[comp]) for comp in ("xx", "zz"))
-    lat = LoadLattice(results_dir)
+    lat = LoadLattice(results_dir) if lat is None else lat
     assert C_xx.shape == C_zz.shape == (lat.N_sites, lat.N_sites), \
-        f"correlations of shape {C_xx.shape} aren't on the {lat.N_sites} sites of lattice.pkl"
+        f"correlations of shape {C_xx.shape} aren't on the {lat.N_sites} sites of the lattice"
     return 2 * C_xx + C_zz, lat
 
 
@@ -159,16 +161,16 @@ def _LoadLongCorrelationsBlock(results_dir):
     return C, _ColumnsLattice(lat_pkl, C.shape[0] // sites_per_column)
 
 
-def _NearestNeighborBonds(C, lat):
+def _NearestNeighborBonds(C, lat, pairs_key="nearest_neighbors"):
     """
-        The nearest neighbor bonds of lat inside the correlated block (each counted once): a list of
-        (column of the first site, r_i, r_j, <S_i.S_j>). r_j is not wrapped around the cylinder, so r_j - r_i is the
-        bond vector. On a helical cylinder the bonds crossing the seam go to the next / previous column. Bonds to
+        The nearest neighbor bonds (or those of another key of lat.pairs) of lat inside the correlated block (each
+        counted once): a list of (column of the first site, r_i, r_j, <S_i.S_j>). r_j is not wrapped around the
+        cylinder, so r_j - r_i is the bond vector. On a helical cylinder the bonds crossing the seam go to the next / previous column. Bonds to
         removed sites (Main.ParseRemovedSites) are skipped.
     """
     Lx, Ly = lat.Ls
     bonds = []
-    for u1, u2, dx in lat.pairs["nearest_neighbors"]:
+    for u1, u2, dx in lat.pairs[pairs_key]:
         dx = np.asarray(dx)
         for i in range(lat.N_sites):
             x, y, u = lat.mps2lat_idx(i)
@@ -371,6 +373,57 @@ def PlotNearestNeighborBondMap(C, lat, ax, min_width=0.5, max_width=8.0):
     ax.set_xlabel("x")
     ax.set_ylabel("y")
     ax.legend(loc="upper left", bbox_to_anchor=(1, 1), fontsize="small")
+    return ax
+
+
+def PlotNextNearestNeighborCorrelations(results_dir, lat=None, save=True):
+    """
+        <S_i.S_j> on the next nearest neighbor bonds of the post-process correlations (lattice.pkl, or lat for
+        directories without it), by color: left, the values (color scale centered at 0); right, their deviation from
+        the mean over the bonds drawn, which shows the differences between the bonds. See
+        PlotNextNearestNeighborBondMap for how the bonds are drawn.
+        Saves next_nearest_neighbor_correlations.pdf in results_dir.
+    """
+    results_dir = Path(results_dir)
+    C, lat = _LoadCorrelationsOnCylinder(results_dir, lat)
+    values = np.array([c for *_, c in _NearestNeighborBonds(C, lat, "next_nearest_neighbors")])
+    mean = values.mean()
+    ss = r"\langle \mathbf{S}_i\cdot\mathbf{S}_j\rangle"
+    fig, (ax, ax_dev) = plt.subplots(1, 2, figsize=(13, 5.5), constrained_layout=True, sharex=True, sharey=True)
+    PlotNextNearestNeighborBondMap(C, lat, ax, label=f"${ss}$")
+    ax.set_title(f"next nearest neighbor ${ss}$, range [{values.min():.4f}, {values.max():.4f}]", fontsize=11)
+    PlotNextNearestNeighborBondMap(C, lat, ax_dev, offset=mean, label=f"${ss}$ - mean")
+    ax_dev.set_title(f"deviation from the mean, {mean:.4f}", fontsize=11)
+    fig.suptitle(_state_label(results_dir))
+    if save:
+        fig.savefig(results_dir / "next_nearest_neighbor_correlations.pdf", dpi=200)
+    return fig
+
+
+def PlotNextNearestNeighborBondMap(C, lat, ax, offset=0.0, label=None, linewidth=5.0):
+    """
+        The next nearest neighbor bonds of lat on ax, colored by C[i, j] - offset with a color scale symmetric around
+        0. Only the middle third of each bond is drawn: the whole bonds meet three at a time at the centers of the
+        triangles, while their middle thirds go from the center of one triangle to that of the next, and are together
+        the edges of the dual honeycomb lattice, each crossing one nearest neighbor bond (thin gray lines). Bonds that
+        wrap around the cylinder are drawn from the lower site, beyond the top row.
+    """
+    nn = [(r_i, r_j) for _, r_i, r_j, _ in _NearestNeighborBonds(C, lat)]
+    ax.add_collection(LineCollection(nn, colors="0.8", linewidths=0.7, zorder=1))
+    bonds = _NearestNeighborBonds(C, lat, "next_nearest_neighbors")
+    values = np.array([c for *_, c in bonds]) - offset
+    middle_thirds = [(r_i + (r_j - r_i) / 3, r_i + 2 * (r_j - r_i) / 3) for _, r_i, r_j, _ in bonds]
+    vmax = max(np.abs(values).max(), 1e-12)
+    # coolwarm: its midpoint is gray, so bonds with values close to 0 are visible on white
+    artist = ax.add_collection(LineCollection(middle_thirds, array=values, cmap="coolwarm", linewidths=linewidth,
+                                              clim=(-vmax, vmax), capstyle="butt", zorder=2))
+    positions = np.array([lat.position(lat.mps2lat_idx(i)) for i in range(lat.N_sites)])
+    ax.scatter(*positions.T, s=12, color="k", zorder=3)
+    ax.autoscale_view()
+    ax.set_aspect("equal")
+    ax.set_xlabel("x")
+    ax.set_ylabel("y")
+    ax.figure.colorbar(artist, ax=ax, label=label, shrink=0.8)
     return ax
 
 
@@ -613,8 +666,8 @@ def PlotSchmidtSpectrum(psi, results_dir, bonds=None, xi_max=20.0, save=True):
 def AnalyzeCaseAsJiang(psi, results_dir, J2s=JIANG_J2S, n_columns=None, correlation_row=True):
     """
         The per-case analysis of Jiang et al. of the MPS psi of results_dir, figures and files saved in results_dir:
-          - the nearest neighbor correlations, and by bond type vs. l_x (Fig. 1), if the spin_components post-process
-            files are in results_dir
+          - the nearest and next nearest neighbor correlations, and the former by bond type vs. l_x (Fig. 1), if the
+            spin_components post-process files are in results_dir
           - the energies vs. J2 w.r.t. the J1-J2 model (ENERGIES_FILE), whose J1 is isotropic: skipped for a DMRG
             run with nematicity (J1_e2)
           - the Schmidt spectrum
@@ -624,10 +677,11 @@ def AnalyzeCaseAsJiang(psi, results_dir, J2s=JIANG_J2S, n_columns=None, correlat
     results_dir = Path(results_dir)
     if all((results_dir / fname).exists() for fname in CORR_FILES.values()):
         PlotNearestNeighborCorrelations(results_dir)
+        PlotNextNearestNeighborCorrelations(results_dir)
         PlotBondCorrelationsVsLx(results_dir)
     else:
         print(f"no {list(CORR_FILES.values())} in {results_dir} (spin_components_structure_factor post-process), "
-              f"skipping the nearest neighbor correlation plots")
+              f"skipping the bond correlation plots")
     J1_e2 = J1e2FromDirName(results_dir)
     if J1_e2 == DEFAULT_J1_E2:
         energies = J1J2Energies(psi, results_dir, J2s, DelzFromDirName(results_dir))

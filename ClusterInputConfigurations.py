@@ -65,15 +65,17 @@ dmrg_input_params = [
     ("Delz", optional_float),
     ("mixer", optional_bool, None),  # None: DMRG with the mixer (default_dmrg_params)
     ("ramp", optional_bool, None),  # None: the default chi ramp; False (0): start at chi_max right away
-    ("remove_sites", optional_str, None)]  # None: the full cylinder; edges: one site removed on each open edge
+    ("remove_sites", optional_str, None),  # None: the full cylinder; edges: one site removed on each open edge
                                            # (the odd sector, see Main.ParseRemovedSites)
+    ("J1_e2", float, 1.0)]  # the nematicity: the NN coupling around the YC cylinder (e2 bonds), 1 on the other NN
+                            # bonds; YC only (not helical, not XC), _J1e2_<J1_e2> in the dir name when not 1
 
 dmrg_params_excluded_from_dirname = ["initial_psi_dir"]
 
 # the Kagome DMRG run has the triangular parameters without the triangular geometry, the chi ramp switch (the
-# Kagome runs keep the default ramp) and the site removal, in the same order
+# Kagome runs keep the default ramp), the site removal and the nematicity, in the same order
 kagome_dmrg_input_params = [param for param in dmrg_input_params
-                            if param[0] not in ("geometry", "ramp", "remove_sites")]
+                            if param[0] not in ("geometry", "ramp", "remove_sites", "J1_e2")]
 
 # the adiabatic flux insertion (FluxInsertion.TriangularFluxInsertionJ1J2DMRG), fluxes in units of pi; see
 # FluxInsertionJ1J2DMRG for the meaning and defaults of the optional ones

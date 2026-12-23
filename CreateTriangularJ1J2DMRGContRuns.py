@@ -1,4 +1,4 @@
-from Main import CreateTriangularCaseDir, DEFAULT_DELZ, MixerDisabled
+from Main import CreateTriangularCaseDir, DEFAULT_DELZ, DEFAULT_J1_E2, MixerDisabled
 from ClusterInputConfigurations import dmrg_input_params, optional_bool
 import argparse
 from pathlib import Path
@@ -22,7 +22,8 @@ def AddTriangularCaseDirsToCondorCases(main_results_dir, condor_cases_file="cond
     """
     # Main.TriangularGeometryDirName: _rm_<remove_sites> after the geometry if sites are removed
     geometry_re = re.compile(r"^Lx_(.+)_Ly_(.+)_bc_([op]{2})_(YC|XC)(?:_rm_(.+))?$")
-    params_re = re.compile(r"^(.+)_init_(.+)_conserve_(.+)_J2_([^_]+)(?:_Delz_([^_]+))?_chi_(.+)_maxsweeps_([^_]+)"
+    params_re = re.compile(r"^(.+)_init_(.+)_conserve_(.+)_J2_([^_]+)(?:_Delz_([^_]+))?(?:_J1e2_([^_]+))?"
+                           r"_chi_(.+)_maxsweeps_([^_]+)"
                            r"(_mix_0)?(_ramp_0)?(?:_magz_([^_]+))?(?:_.*)?$")
     root_dir = os.getcwd() if root_dir is None else root_dir
 
@@ -50,7 +51,7 @@ def AddTriangularCaseDirsToCondorCases(main_results_dir, condor_cases_file="cond
                 if params_match is None:
                     continue
 
-                (bc_MPS, _initial_state, conserve, J2, Delz, chi, max_sweeps, no_mixer, no_ramp,
+                (bc_MPS, _initial_state, conserve, J2, Delz, J1_e2, chi, max_sweeps, no_mixer, no_ramp,
                  norm_magz) = params_match.groups()
                 if norm_magz is None:
                     norm_magz = 0.0
@@ -62,6 +63,8 @@ def AddTriangularCaseDirsToCondorCases(main_results_dir, condor_cases_file="cond
                 ramp = False if no_ramp else None
                 if Delz is None:
                     Delz = DEFAULT_DELZ  # Main.J1J2ParamsDirName leaves the default out
+                if J1_e2 is None:
+                    J1_e2 = DEFAULT_J1_E2  # left out as well
                 if "cont" in _initial_state:
                     continue
 
@@ -100,6 +103,7 @@ def AddTriangularCaseDirsToCondorCases(main_results_dir, condor_cases_file="cond
                     "mixer": mixer,
                     "ramp": ramp,
                     "remove_sites": remove_sites,
+                    "J1_e2": J1_e2,
                 }
                 input_for_condor.write(" ".join(str(row[field[0]]) for field in dmrg_input_params) + f" {cont_folder}\n")
                 n_cases += 1

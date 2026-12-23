@@ -1054,13 +1054,41 @@ def DelzFromDirName(name):
     return None if "scan_Delz_" in name else DEFAULT_DELZ
 
 
+# the NN coupling around the YC cylinder without nematicity, left out of the case directory names (J1J2ParamsDirName)
+DEFAULT_J1_E2 = 1.0
+_J1_E2_IN_DIR_NAME = re.compile(r"_J1e2_([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)(?:_|$)")
+
+
+def ResolveJ1e2(J1_e2, geometry):
+    """ J1_e2 (a number, None or one of them as an input file string) of a DMRG run on the triangular lattice of
+        geometry, as the J1_e2 of GenerateJ1J2SpinModel: None for the isotropic model (None or DEFAULT_J1_E2), else a
+        float, which only the YC geometry accepts (the helical YC cylinder is refused by the model) """
+    if J1_e2 is None or str(J1_e2) == "None" or abs(float(J1_e2) - DEFAULT_J1_E2) <= 1e-15:
+        return None
+    if geometry != "YC":
+        raise ValueError(f"J1_e2 = {J1_e2} is implemented only for the YC geometry, not {geometry}")
+    if float(J1_e2) == 0.0:
+        raise ValueError("J1_e2 = 0 is not supported (GenerateJ1J2SpinModel)")
+    return float(J1_e2)
+
+
+def J1e2FromDirName(name):
+    """ the J1_e2 of a J1J2 DMRG case directory name (a path's last component is used), the inverse of the naming of
+        J1J2ParamsDirName: DEFAULT_J1_E2 if it is left out """
+    match = _J1_E2_IN_DIR_NAME.search(Path(name).name)
+    return DEFAULT_J1_E2 if match is None else float(match.group(1))
+
+
 def J1J2ParamsDirName(bc_MPS, initial_state, conserve, J2, chi, max_sweeps, norm_magz, Delz=1.0, mixer=None,
-                      ramp=None):
+                      ramp=None, J1_e2=None):
     """ the lattice independent part of the J1J2 DMRG case directory name (mixer=None and ramp=None are the
-        defaults, True; Delz is left out if IsDefaultDelz, see DelzFromDirName) """
+        defaults, True; Delz is left out if IsDefaultDelz, see DelzFromDirName; J1_e2 is None for the isotropic model,
+        see ResolveJ1e2 and J1e2FromDirName) """
     params_dir = f"{bc_MPS}_init_{initial_state}_conserve_{conserve}_J2_{J2}"
     if not IsDefaultDelz(Delz):
         params_dir += f"_Delz_{Delz}"
+    if J1_e2 is not None:
+        params_dir += f"_J1e2_{J1_e2}"
     if chi is not None:
         params_dir += f"_chi_{chi}"
     if max_sweeps is not None:
@@ -1085,10 +1113,11 @@ def TriangularGeometryDirName(Lx, Ly, bc, geometry, remove_sites=None):
 
 
 def TriangularJ1J2CaseDirName(Lx, Ly, bc, bc_MPS, initial_state, conserve, J2, geometry, chi, max_sweeps, norm_magz,
-                              Delz=1.0, mixer=None, ramp=None, remove_sites=None):
+                              Delz=1.0, mixer=None, ramp=None, remove_sites=None, J1_e2=None):
+    """ (geometry dir, params dir); ResolveJ1e2 validates J1_e2 here, before any job is sent """
     geometry_dir = TriangularGeometryDirName(Lx, Ly, bc, geometry, remove_sites)
     return geometry_dir, J1J2ParamsDirName(bc_MPS, initial_state, conserve, J2, chi, max_sweeps, norm_magz, Delz,
-                                           mixer, ramp)
+                                           mixer, ramp, ResolveJ1e2(J1_e2, geometry))
 
 
 def KagomeJ1J2CaseDirName(Lx, Ly, bc, bc_MPS, initial_state, conserve, J2, chi, max_sweeps, norm_magz, Delz=1.0,
@@ -1106,11 +1135,11 @@ def CreateDMRGCaseDir(main_results_dir, geometry_dir, params_dir):
 
 def CreateTriangularCaseDir(main_results_dir, Lx, Ly, bc, bc_MPS, initial_state, conserve, J2, geometry,
                             chi_max=None, max_sweeps=None, norm_magz=0.0, Delz=1.0, mixer=None, ramp=None,
-                            remove_sites=None):
+                            remove_sites=None, J1_e2=None):
     return CreateDMRGCaseDir(main_results_dir,
                              *TriangularJ1J2CaseDirName(Lx, Ly, bc, bc_MPS, initial_state, conserve, J2, geometry,
                                                         chi_max, max_sweeps, norm_magz, Delz, mixer, ramp,
-                                                        remove_sites))
+                                                        remove_sites, J1_e2))
 
 
 def CreateKagomeCaseDir(main_results_dir, Lx, Ly, bc, bc_MPS, initial_state, conserve, J2,
@@ -1207,6 +1236,8 @@ def _GenerateJ1J2BondSpinModel(J2, Delz, lat, theta, J1_e2):
     nn = sorted((int(u1), int(u2), tuple(int(d) for d in dx)) for u1, u2, dx in lat.pairs["nearest_neighbors"])
     if nn != sorted((0, 0, dx) for dx in YC_NN_DXS):
         raise ValueError("J1_e2 is implemented for the YC spin lattice, whose e2 bonds go around the cylinder")
+    if lat.bc_shift is not None and np.any(np.asarray(lat.bc_shift) != 0):
+        raise ValueError("J1_e2 is not implemented for the helical YC cylinder, whose e2 bonds don't close around it")
     if J1_e2 == 0.0:
         raise ValueError("J1_e2 = 0 drops the e2 terms, the MPO would not be the one of the other J1_e2")
     if theta is not None and lat.bc[1]:
@@ -1399,6 +1430,8 @@ class DMRGLatticeSpec:
     structure_factor_n_repeat = 0
     # show_kpoints of plot_structure_factor: mark the k points of the grid
     structure_factor_show_kpoints = True
+    # J1_e2 of GenerateJ1J2SpinModel, None: the isotropic model
+    J1_e2 = None
 
     def lattice(self, site, Lx, Ly, bc_MPS, bc):
         raise NotImplementedError
@@ -1426,11 +1459,12 @@ class DMRGLatticeSpec:
 class TriangularDMRGSpec(DMRGLatticeSpec):
     local_results_dir_name = "LocalJ1J2TriangularDMRGResults/"
 
-    def __init__(self, geometry, remove_sites=None):
-        """ remove_sites: see ParseRemovedSites """
+    def __init__(self, geometry, remove_sites=None, J1_e2=None):
+        """ remove_sites: see ParseRemovedSites; J1_e2: see ResolveJ1e2 """
         assert (geometry == "XC" or geometry == "YC")
         self.geometry = geometry
         self.remove_sites = None if RemovedSitesDisabled(remove_sites) else remove_sites
+        self.J1_e2 = ResolveJ1e2(J1_e2, geometry)
 
     def lattice(self, site, Lx, Ly, bc_MPS, bc):
         return BuildTriangularLattice(Lx, Ly, site, bc_MPS, bc=bc, geometry=self.geometry,
@@ -1455,7 +1489,7 @@ class TriangularDMRGSpec(DMRGLatticeSpec):
                  norm_magz, Delz, mixer=None, ramp=None):
         return CreateTriangularCaseDir(main_results_dir, Lx, Ly, bc, bc_MPS, initial_state, conserve, J2,
                                        self.geometry, chi_max, max_sweeps, norm_magz, Delz, mixer, ramp,
-                                       self.remove_sites)
+                                       self.remove_sites, self.J1_e2)
 
 
 class KagomeDMRGSpec(DMRGLatticeSpec):
@@ -1483,10 +1517,12 @@ class KagomeDMRGSpec(DMRGLatticeSpec):
                                    max_sweeps, norm_magz, Delz, mixer, ramp)
 
 
-def TriangularJ1J2DMRG(Lx, Ly, bc, bc_MPS, geometry="YC", remove_sites=None, **kwargs):
+def TriangularJ1J2DMRG(Lx, Ly, bc, bc_MPS, geometry="YC", remove_sites=None, J1_e2=DEFAULT_J1_E2, **kwargs):
     """ J1J2DMRG on the triangular lattice of geometry (YC / XC), with the sites of remove_sites removed (see
-        ParseRemovedSites; finite MPS only) """
-    J1J2DMRG(TriangularDMRGSpec(geometry, remove_sites), Lx, Ly, bc, bc_MPS, **kwargs)
+        ParseRemovedSites; finite MPS only).
+        J1_e2: the nematicity, the NN coupling on the bonds around the YC cylinder (e2) with J1 = 1 on the other NN
+        bonds; the default 1 is the isotropic model, other values only for the YC geometry (not helical, not XC) """
+    J1J2DMRG(TriangularDMRGSpec(geometry, remove_sites, J1_e2), Lx, Ly, bc, bc_MPS, **kwargs)
 
 
 def KagomeJ1J2DMRG(Lx, Ly, bc, bc_MPS, **kwargs):
@@ -1524,7 +1560,7 @@ def J1J2DMRG(spec, Lx, Ly, bc, bc_MPS, conserve=True, initial_state="Random", J2
     if HasRemovedSites(lat):
         print(f"removed sites (x, y, u): {lat.remove.tolist()}, {lat.N_sites} sites left")
 
-    J1J2_model, nnn_couplings_list = GenerateJ1J2SpinModel(J2, Delz, lat)
+    J1J2_model, nnn_couplings_list = GenerateJ1J2SpinModel(J2, Delz, lat, J1_e2=spec.J1_e2)
 
     fig_lat, ax_lat = plt.subplots(figsize=(6, 5))
     PlotLattice(lat, ax_lat, additional_couplings_to_plot=nnn_couplings_list)

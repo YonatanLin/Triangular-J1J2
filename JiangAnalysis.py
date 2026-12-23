@@ -13,7 +13,8 @@ import numpy as np
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 from tenpy.networks.site import SpinHalfSite
 
-from Main import BuildTriangularLattice, calculateGutzwillerEnergiesJ1J2, DelzFromDirName, LatticeOfMPSByRings
+from Main import (BuildTriangularLattice, calculateGutzwillerEnergiesJ1J2, DEFAULT_J1_E2, DelzFromDirName,
+                  J1e2FromDirName, LatticeOfMPSByRings)
 from ResultsIO import LoadLattice
 from WaveFunctionProperties import (_reference_site_index, WrapAroundCylinder, HasRemovedSites, LatticeSiteExists,
                                     CentralColumnCutBond)
@@ -29,7 +30,9 @@ def _case_title(results_dir):
     j2 = re.search(r"J2_([0-9.]+?)(?:_|$)", name)
     delz = DelzFromDirName(name)
     if j2:
-        return rf"$J_2$={j2.group(1)}" + (rf", $\Delta$={delz:g}" if delz is not None else "")
+        J1_e2 = J1e2FromDirName(name)
+        return (rf"$J_2$={j2.group(1)}" + (rf", $\Delta$={delz:g}" if delz is not None else "")
+                + (rf", $J_1^{{e_2}}$={J1_e2:g}" if J1_e2 != DEFAULT_J1_E2 else ""))
 
     vz = re.search(r"jasNNzz_([0-9.]+?)_", name)
     if vz:
@@ -612,7 +615,8 @@ def AnalyzeCaseAsJiang(psi, results_dir, J2s=JIANG_J2S, n_columns=None, correlat
         The per-case analysis of Jiang et al. of the MPS psi of results_dir, figures and files saved in results_dir:
           - the nearest neighbor correlations, and by bond type vs. l_x (Fig. 1), if the spin_components post-process
             files are in results_dir
-          - the energies vs. J2 w.r.t. the J1-J2 model (ENERGIES_FILE)
+          - the energies vs. J2 w.r.t. the J1-J2 model (ENERGIES_FILE), whose J1 is isotropic: skipped for a DMRG
+            run with nematicity (J1_e2)
           - the Schmidt spectrum
           - last, the costly part, unless correlation_row is False: the correlations with a reference site on
             n_columns columns (CalculateCorrelationRow) and their sign Fourier transform (Fig. 5)
@@ -624,9 +628,14 @@ def AnalyzeCaseAsJiang(psi, results_dir, J2s=JIANG_J2S, n_columns=None, correlat
     else:
         print(f"no {list(CORR_FILES.values())} in {results_dir} (spin_components_structure_factor post-process), "
               f"skipping the nearest neighbor correlation plots")
-    energies = J1J2Energies(psi, results_dir, J2s, DelzFromDirName(results_dir))
-    SaveEnergiesVsJ2(results_dir, J2s, energies)
-    PlotEnergiesVsJ2(results_dir, J2s, energies)
+    J1_e2 = J1e2FromDirName(results_dir)
+    if J1_e2 == DEFAULT_J1_E2:
+        energies = J1J2Energies(psi, results_dir, J2s, DelzFromDirName(results_dir))
+        SaveEnergiesVsJ2(results_dir, J2s, energies)
+        PlotEnergiesVsJ2(results_dir, J2s, energies)
+    else:
+        print(f"J1_e2 = {J1_e2}: skipping the energies vs. J2 of the isotropic J1 model (the site_energies "
+              f"post-process gives the energy with J1_e2)")
     PlotSchmidtSpectrum(psi, results_dir)
     if correlation_row:  # the costly part (a row of correlations on n_columns columns), after everything else is saved
         CalculateCorrelationRow(psi, results_dir, n_columns)

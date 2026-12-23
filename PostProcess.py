@@ -489,19 +489,21 @@ def CalculateSpinCorrelationsLx(results_dir, Lx, psi_filename=None):
 def CalculateSiteEnergies(results_dir, psi_filename="psi_gs.pkl"):
     """
     The energy of each site of the DMRG ground state of the J1J2 DMRG case dir results_dir w.r.t. its J1J2 model
-    (J2, Delz of the dir name; WaveFunctionProperties.SiteEnergies, half of each bond on a site) and the bulk energy
+    (J2, Delz, J1_e2 of the dir name; WaveFunctionProperties.SiteEnergies, half of each bond on a site) and the bulk energy
     per site, their mean over WaveFunctionProperties.BulkSites (the central columns of a finite MPS, all sites of an
     infinite one). Saves results_dir/site_energies.txt (mps_index, lattice index, E) and results_dir/bulk_energy.txt:
-    J2, Delz, energy per site, bulk energy per site.
+    J2, Delz, energy per site, bulk energy per site (J1_e2 in the headers when not 1).
     """
-    from Main import GenerateJ1J2SpinModel
+    from Main import GenerateJ1J2SpinModel, J1e2FromDirName, ResolveJ1e2
     from WaveFunctionProperties import BulkSites, SiteEnergies
 
     print(results_dir)
     J2, Delz = _dmrg_case_parameters(results_dir)
+    J1_e2 = ResolveJ1e2(J1e2FromDirName(_normalize_results_dir(results_dir).name), "YC")  # None: isotropic
+    J1_comment = "" if J1_e2 is None else f"; J1_e2={J1_e2}"
     psi = LoadPsi(results_dir, psi_filename)
     lat = _dmrg_mps_lattice(psi, results_dir)
-    model, _ = GenerateJ1J2SpinModel(J2, Delz, lat)
+    model, _ = GenerateJ1J2SpinModel(J2, Delz, lat, J1_e2=J1_e2)
 
     site_energies = SiteEnergies(psi, model)
     E = np.sum(site_energies) / psi.L if psi.finite else np.mean(site_energies)
@@ -511,13 +513,13 @@ def CalculateSiteEnergies(results_dir, psi_filename="psi_gs.pkl"):
         print(f"WARNING: the site energies give an energy per site {E}, the MPO {E_mpo}")
     bulk = BulkSites(lat)
     E_bulk = np.mean(site_energies[bulk])
-    print(f"J2={J2}, Delz={Delz}: E={E}, bulk E={E_bulk} (mean over {len(bulk)} sites)")
+    print(f"J2={J2}, Delz={Delz}{J1_comment}: E={E}, bulk E={E_bulk} (mean over {len(bulk)} sites)")
 
     _save_site_energies(_result_file_path(results_dir, DMRG_SITE_ENERGIES_FILE, assert_exist=False), lat,
-                        [site_energies], "E", f"J2={J2}; Delz={Delz}; J1 = 1")
+                        [site_energies], "E", f"J2={J2}; Delz={Delz}; J1 = 1{J1_comment}")
     np.savetxt(_result_file_path(results_dir, DMRG_BULK_ENERGY_FILE, assert_exist=False),
                np.array([[J2, Delz, E, E_bulk]]),
-               header=f"J2 Delz energy_per_site bulk_energy_per_site; bulk sites: {bulk.tolist()}")
+               header=f"J2 Delz energy_per_site bulk_energy_per_site{J1_comment}; bulk sites: {bulk.tolist()}")
     return site_energies, E, E_bulk
 
 

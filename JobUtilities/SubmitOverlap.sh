@@ -1,25 +1,20 @@
 #!/bin/bash
 # Send a job computing <psi1|psi2> of the wavefunctions in two results directories (OverlapRunner.py).
-#   ./SubmitOverlap.sh <dir1> <dir2> <log name> [--shift 0|1] [mem=<MB>] [cpus=<n>] [psi1=<pkl>] [psi2=<pkl>]
-# The directories may be relative or have a trailing slash. <log name> is the name of the log, out and err files,
-# <dir1>/<log name>.{log,out,err} (a file name without a path or extension).
+#   ./SubmitOverlap.sh <dir1> <dir2> [--shift 0|1] [mem=<MB>] [cpus=<n>] [psi1=<pkl>] [psi2=<pkl>]
+# The directories may be relative or have a trailing slash.
 # --shift 1: <psi1|T|psi2>, T the shift of psi2 by one column (Ly MPS sites); triangular YC iMPS only, else the job
 # fails (OverlapRunner.ColumnShiftLy). Default 0.
-# Result: <dir1>/overlap_with_<dir2 name>.txt (overlap_with_<dir2 name>_shifted.txt for --shift 1)
+# Log and result: <dir1>/overlap_with_<dir2 name>.{log,out,err,txt} (overlap_with_<dir2 name>_shifted.* for --shift 1)
 export PATH="/Local/ph_keselman/anaconda3/envs/tenpy/bin/:$PATH"
 # A directory of an SU(2) DMRG run uses its state converted to U(1), <dir>/u1 (an error if it has none).
 set -e
-if [ $# -lt 3 ]; then
-    echo "usage: $0 <dir1> <dir2> <log name> [--shift 0|1] [mem=<MB>] [cpus=<n>] [psi1=<pkl>] [psi2=<pkl>]"
+if [ $# -lt 2 ]; then
+    echo "usage: $0 <dir1> <dir2> [--shift 0|1] [mem=<MB>] [cpus=<n>] [psi1=<pkl>] [psi2=<pkl>]"
     exit 1
 fi
 dir1=$(realpath "$1")
 dir2=$(realpath "$2")
-log_name="$3"
-shift 3
-case "$log_name" in
-    */* | "") echo "the log name is a file name without a path: $log_name"; exit 1 ;;
-esac
+shift 2
 shift_columns=0
 condor_args=()
 while [ $# -gt 0 ]; do
@@ -32,7 +27,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 case "$shift_columns" in
-    0 | 1) ;;
+    0) ;;
+    1) condor_args+=("log_suffix=_shifted") ;;
     *) echo "--shift is 0 or 1, not: $shift_columns"; exit 1 ;;
 esac
 for d in "$dir1" "$dir2"; do
@@ -44,5 +40,5 @@ for d in "$dir1" "$dir2"; do
         echo "SU(2) DMRG run, the U(1) state: $d/u1"
     fi
 done
-condor_submit "$(dirname "$(realpath "$0")")/SendJobsOverlap.sub" dir1="$dir1" dir2="$dir2" log_name="$log_name" \
-    shift="$shift_columns" "${condor_args[@]}"
+condor_submit "$(dirname "$(realpath "$0")")/SendJobsOverlap.sub" dir1="$dir1" dir2="$dir2" shift="$shift_columns" \
+    "${condor_args[@]}"

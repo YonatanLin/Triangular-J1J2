@@ -184,7 +184,7 @@ def test_submit_overlap_shift_argument(tmp_path):
 
     def submit(*args):
         return subprocess.run([BASH, (CODE_DIR / "JobUtilities" / "SubmitOverlap.sh").as_posix(), dir1.as_posix(),
-                               dir2.as_posix(), "ovl", *args], capture_output=True, text=True, env=env)
+                               dir2.as_posix(), *args], capture_output=True, text=True, env=env)
 
     for args, shift in (((), 0), (("--shift", "1"), 1), (("mem=1000", "--shift", "1", "cpus=4"), 1),
                         (("--shift=1",), 1), (("--shift", "0", "mem=1000"), 0)):
@@ -193,6 +193,7 @@ def test_submit_overlap_shift_argument(tmp_path):
         submitted = result.stdout.strip().splitlines()[-1]
         assert submitted.startswith("condor_submit ") and f" shift={shift}" in submitted, submitted
         assert "--shift" not in submitted
+        assert (" log_suffix=_shifted" in submitted) == (shift == 1), submitted
         for arg in args:
             if "=" in arg and not arg.startswith("--"):
                 assert f" {arg}" in submitted, submitted

@@ -1,14 +1,14 @@
 # <psi1|psi2> of the wavefunctions in two results directories (OverlapRunner.py). Usage, full paths without a
 # trailing slash:
-#   condor_submit SendJobsOverlap.sub dir1=/storage/.../case1 dir2=/storage/.../case2 log_name=<name>
+#   condor_submit SendJobsOverlap.sub dir1=/storage/.../case1 dir2=/storage/.../case2
 # optional: psi1=<pkl name> psi2=<pkl name> (default auto: psi_gutzwiller.pkl, else psi_gs.pkl), mem=<MB>, cpus=<n>,
-# shift=1 (<psi1|T|psi2>, T the shift of psi2 by one column, triangular YC iMPS only; default 0)
-# Log, out and err go to dir1/<log_name>.{log,out,err}, the result to dir1/overlap_with_<dir2 name>.txt
-# (overlap_with_<dir2 name>_shifted.txt for shift=1)
-# (SubmitOverlap.sh requires log_name)
+# shift=1 (<psi1|T|psi2>, T the shift of psi2 by one column, triangular YC iMPS only; default 0) with log_suffix=_shifted
+# Log and result go to dir1/overlap_with_<dir2 name>.{log,out,err,txt} (overlap_with_<dir2 name>_shifted.* for shift=1)
 executable = /Local/ph_keselman/anaconda3/envs/tenpy/bin/python
 arguments = /srv01/technion/yonlin/scripts/Triangular-J1J2/OverlapRunner.py $(dir1) $(dir2) $(psi1:auto) $(psi2:auto) --shift $(shift:0)
 
+# $Fnx: last path component with its "extension" (directory names contain dots, e.g. flux_1.0)
+log_name = overlap_with_$Fnx(dir2)$(log_suffix:)
 log = $(dir1)/$(log_name).log
 output = $(dir1)/$(log_name).out
 error = $(dir1)/$(log_name).err

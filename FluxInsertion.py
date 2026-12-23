@@ -65,6 +65,7 @@ PHYSICAL_PARAMS = ("lattice", "geometry", "Lx", "Ly", "bc", "bc_MPS", "conserve"
 FLUX_TOL = 1e-10
 FLUX_STEP_DEFAULT = 0.1  # flux_step (units of pi), left out of the run directory name
 J1_E2_STEP_DEFAULT = 0.05  # J1_e2_step of the J1_e2 ramp, left out of the run directory name
+MAX_E_DROP_DEFAULT = 1.0e-7  # the energy noise allowed in the energy check of the flux steps (MinimalStepEnergy)
 # the ramped parameters and their starting values (the isotropic model without flux)
 RAMP_START = {"flux": 0.0, "J1_e2": 1.0}
 # defaults of the PHYSICAL_PARAMS missing from the flux_params.json of the runs from before they existed
@@ -82,6 +83,15 @@ class FluxConvergenceWarning(UserWarning):
 class AdiabaticityLost(RuntimeError):
     """ A flux step failed the adiabaticity check even after max_refinements halvings. The checkpoint still holds
         the last accepted state. """
+
+
+class EnergyDropped(RuntimeError):
+    """ The DMRG of a flux step was stopped, its energy (.E) being below that of the previous flux """
+
+    def __init__(self, E, E_min, sweeps):
+        super().__init__(f"energy {E:.10f} after {sweeps} sweeps, {E_min - E:.2e} below the allowed {E_min:.10f} (the "
+                         f"energy of the previous flux minus max_E_drop)")
+        self.E = E
 
 
 class InitialStateNotConverged(RuntimeError):
@@ -126,6 +136,37 @@ def FluxDMRGOptions(chi_max, max_sweeps, min_sweeps=2, max_E_err=1.0e-8, max_S_e
     return {"mixer": False, "trunc_params": {"chi_max": int(chi_max), "svd_min": svd_min}, "combine": True,
             "max_E_err": max_E_err, "max_S_err": max_S_err, "min_sweeps": int(min_sweeps),
             "max_sweeps": int(max_sweeps) - 1, "N_sweeps_check": 1, "start_env": int(start_env)}
+
+
+class _EnergyBoundDMRGEngine(dmrg.TwoSiteDMRGEngine):
+    """ TwoSiteDMRGEngine that stops with EnergyDropped once the energy is below E_min (None: no bound) after two
+        consecutive sweeps, or after the last one (check_final_energy, called when the run is over). The first sweep
+        does not count: the reused environments are still those of the previous flux, which lowers the energy per site
+        read from their growth by much more than a flux step changes it (YC4: by 1e-4 - 1e-2, at every step). """
+
+    def __init__(self, psi, model, options, E_min=None, **kwargs):
+        super().__init__(psi, model, options, **kwargs)
+        self.E_min = E_min
+
+    def status_update(self, *args, **kwargs):  # called by tenpy after each sweep (N_sweeps_check = 1)
+        super().status_update(*args, **kwargs)
+        energies = np.real(self.sweep_stats["E"][1:])
+        if self.E_min is not None and len(energies) >= 2 and max(energies[-2:]) < self.E_min:
+            raise EnergyDropped(float(energies[-1]), self.E_min, self.sweeps)
+
+    def check_final_energy(self):
+        E = float(np.real(self.sweep_stats["E"][-1]))
+        if self.E_min is not None and E < self.E_min:
+            raise EnergyDropped(E, self.E_min, self.sweeps)
+
+
+def MinimalStepEnergy(ramp, value, E_prev, max_E_drop):
+    """ the energy below which the DMRG at value of the ramped parameter is stopped, E_prev being the energy at the
+        last accepted value: E_prev - max_E_drop max(1, |E_prev|) for a flux up to 2 pi, None (no bound) beyond it, for
+        the other ramps and for max_E_drop = None. """
+    if ramp != "flux" or max_E_drop is None or value > 2.0 + FLUX_TOL:
+        return None
+    return E_prev - max_E_drop * max(1.0, abs(E_prev))
 
 
 def Fidelity(psi_a, psi_b):
@@ -329,16 +370,18 @@ class _FluxRun:
         self.save_correlations = save_correlations
         self.n_tm_eigs = n_tm_eigs
 
-    def run_dmrg(self, psi, flux, options, init_env_data=None):
+    def run_dmrg(self, psi, flux, options, init_env_data=None, E_min=None):
         """ DMRG of the model at flux from psi (changed in place), from the environments init_env_data (iMPS);
-            returns the engine and the energy (per site for an iMPS), warns if it did not converge """
+            returns the engine and the energy (per site for an iMPS), warns if it did not converge. Raises EnergyDropped
+            if the energy falls below E_min (_EnergyBoundDMRGEngine). """
         model = self.model(flux)
         resume_data = {"init_env_data": init_env_data} if init_env_data else None
         options = copy.deepcopy(options)
         if psi.finite:
             del options["start_env"]  # the environment sweeps of an iMPS
-        eng = dmrg.TwoSiteDMRGEngine(psi, model, options, resume_data=resume_data)
+        eng = _EnergyBoundDMRGEngine(psi, model, options, E_min=E_min, resume_data=resume_data)
         E, _ = eng.run()
+        eng.check_final_energy()
         converged = bool(eng.is_converged())
         if not converged:
             msg = (f"DMRG at {RampLabel(self.ramp, flux)} not converged after {eng.sweeps} sweeps (max_sweeps "
@@ -439,7 +482,7 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=N
                           max_S_err=1.0e-5, svd_min=1.0e-7, max_sweeps_start=20, start_env_restart=10,
                           min_fidelity=0.95, min_start_fidelity=0.999, max_infidelity_ratio=10.0, infidelity_floor=1.0e-4, max_refinements=3,
                           n_tm_eigs=10, save_correlations=True, results_dir=None, initial_psi_fname=None, ramp="flux",
-                          J1_e2_max=2.0, J1_e2_step=J1_E2_STEP_DEFAULT):
+                          J1_e2_max=2.0, J1_e2_step=J1_E2_STEP_DEFAULT, max_E_drop=MAX_E_DROP_DEFAULT):
     """
         Adiabatic insertion of the flux (units of pi) from 0 to flux_max through the cylinder of the J1J2 model on the
         lattice of spec (a DMRGLatticeSpec), from the converged zero flux state of initial_psi_dir.
@@ -459,6 +502,13 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=N
         fidelity with the last accepted state), otherwise it is redone from the last accepted state with half the
         step, up to max_refinements times, after which the run stops with AdiabaticityLost. Steps after a
         refinement keep the refined step until the next multiple of flux_step.
+        Energy: a state followed adiabatically from the ground state of the sector of lower energy rises in energy up
+        to flux 2 pi, where it is the state of the other sector (its spinons see half the flux). A DMRG whose energy
+        falls below that of the last accepted flux by more than max_E_drop (relative, for |E| > 1) left it for a lower
+        state, and is stopped: the step is rejected and halved as above (MinimalStepEnergy, _EnergyBoundDMRGEngine).
+        max_E_drop has to be above the noise of the energy at fixed chi. None: no energy check, needed beyond flux pi
+        for a state that 2 pi brings back to itself (e.g. magnetic order), whose energy falls again after pi, and for
+        the sector of higher energy, whose energy falls from the start.
         Outputs (see the module docstring): every accepted flux is a row of flux_scan.csv and a directory with its
         correlations (save_correlations), entanglement spectrum and n_tm_eigs transfer matrix eigenvalues in the
         Sz = 0, 1 sectors (iMPS, 0 to skip), and the checkpoint is replaced by its state, so that only accepted
@@ -502,7 +552,7 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=N
                         min_start_fidelity=min_start_fidelity,
                         max_infidelity_ratio=max_infidelity_ratio, infidelity_floor=infidelity_floor,
                         max_refinements=max_refinements, n_tm_eigs=n_tm_eigs, initial_psi_fname=initial_psi_fname,
-                        ramp=ramp, J1_e2_max=J1_e2_max, J1_e2_step=J1_e2_step)
+                        ramp=ramp, J1_e2_max=J1_e2_max, J1_e2_step=J1_e2_step, max_E_drop=max_E_drop)
     step_options = FluxDMRGOptions(chi_max, max_sweeps, min_sweeps, max_E_err, max_S_err, svd_min)
     start_options = FluxDMRGOptions(chi_max, max_sweeps_start, min_sweeps, max_E_err, max_S_err, svd_min,
                                     start_env=start_env_restart)
@@ -537,6 +587,7 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=N
                                                        f"checkpoint at {RampLabel(ramp, flux)}")
         with open(results_dir + FLUX_PARAMS_FILE, "w") as f:
             json.dump(params, f, indent=4)
+    E_prev = E  # of the last accepted value
     psi, env_data = eng.psi, (eng.env.get_initialization_data() if not eng.psi.finite else None)
     del eng
     _WriteStatus(results_dir, "running", flux, ramp=ramp)
@@ -548,7 +599,11 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=N
                 new_flux = flux + step
                 psi_trial = psi.copy()
                 try:
-                    eng, E, converged = run.run_dmrg(psi_trial, new_flux, step_options, env_data)
+                    eng, E, converged = run.run_dmrg(psi_trial, new_flux, step_options, env_data,
+                                                     MinimalStepEnergy(ramp, new_flux, E_prev, max_E_drop))
+                except EnergyDropped as e:
+                    eng, E, converged, fidelity = None, e.E, False, np.nan
+                    ok, reason = False, str(e)
                 except STEP_FAILURES as e:  # e.g. tenpy's max_trunc_err check: a failed step, not a failed run
                     eng, E, converged, fidelity = None, np.nan, False, np.nan
                     ok, reason = False, f"DMRG failed: {e!r}"
@@ -570,7 +625,7 @@ def FluxInsertionJ1J2DMRG(spec, Lx, Ly, bc, bc_MPS, initial_psi_dir, init_name=N
                 raise AdiabaticityLost(detail)
             index += 1
             prev_norm = (1.0 - fidelity) / step ** 2
-            flux, current_step = new_flux, step
+            flux, current_step, E_prev = new_flux, step, E
             run.output(index, flux, step, eng, E, converged, fidelity, prev_norm)
             psi = eng.psi
             env_data = eng.env.get_initialization_data() if not psi.finite else None

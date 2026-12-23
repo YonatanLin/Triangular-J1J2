@@ -8,6 +8,7 @@ the adiabatic state at each flux is the ground state there, and the flux 2 pi br
 test is at J2 = 0.125, Delz = 1, on the XC 2 x 2 cylinder, whose gap stays open (> 0.08) at all fluxes (the small
 finite YC cylinders have a level crossing at flux pi).
 """
+import csv
 import os
 import pickle
 import shutil
@@ -94,7 +95,8 @@ def stripe_scan(tmp_path_factory, stripe_init):
     _Run(run_dir, stripe_init, 1.0)
     with open(run_dir + FI.CHECKPOINT_FILE, "rb") as f:
         checkpoint_at_pi = pickle.load(f)
-    scan = _Run(run_dir, stripe_init, 1.5)
+    # beyond pi the energy of this state, which 2 pi brings back to itself, falls again: no energy check
+    scan = _Run(run_dir, stripe_init, 1.5, max_E_drop=None)
     return {"dir": run_dir, "scan": scan, "checkpoint_at_pi": checkpoint_at_pi}
 
 
@@ -206,6 +208,76 @@ def test_dmrg_options_count_sweeps_as_tenpy_does():
         FI.FluxDMRGOptions(64, 1)
 
 
+def test_minimal_step_energy():
+    bound = FI.MinimalStepEnergy
+    assert np.isclose(bound("flux", 0.5, -0.5, 1e-7), -0.5 - 1e-7, rtol=0, atol=1e-15)  # per site: absolute
+    assert np.isclose(bound("flux", 2.0, -20.0, 1e-7), -20.0 - 2e-6, rtol=0, atol=1e-12)  # a finite MPS: relative
+    # no bound: beyond 2 pi, for the J1_e2 ramp (its energy falls), and when it is off
+    assert bound("flux", 2.1, -0.5, 1e-7) is None
+    assert bound("J1_e2", 1.5, -0.5, 1e-7) is None
+    assert bound("flux", 0.5, -0.5, None) is None
+
+
+# ---------------------------------------------------------------- the energy check of the steps
+
+def _Rejected(run_dir):
+    with open(run_dir + FI.FLUX_REJECTED_FILE, newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def test_energy_drop_stops_the_dmrg_and_halves_the_step(stripe_init, stripe_scan, tmp_path):
+    """ from the state at pi the energy of the test system really falls: every step is stopped after its third sweep
+        (two sweeps below the energy at pi, the first one not counting), the step is halved down to max_refinements,
+        and the checkpoint stays at pi. The fidelities of these steps are fine: only the energy rejects them """
+    run_dir = _Dir(tmp_path / "drop")
+    shutil.copytree(stripe_scan["dir"], run_dir)
+    with open(run_dir + FI.CHECKPOINT_FILE, "wb") as f:
+        pickle.dump(stripe_scan["checkpoint_at_pi"], f)
+    with pytest.raises(FI.AdiabaticityLost, match="energy"):
+        _Run(run_dir, stripe_init, 1.5, max_refinements=1)
+    rejected = _Rejected(run_dir)
+    assert [(float(r["flux_from"]), float(r["flux_to"])) for r in rejected] == [(1.0, 1.25), (1.0, 1.125)]
+    E_pi = stripe_scan["scan"]["E"][4]
+    for r in rejected:
+        assert "after 3 sweeps" in r["reason"] and "max_E_drop" in r["reason"]
+        assert float(r["E"]) < E_pi - 1e-5
+    assert np.isclose(float(rejected[0]["E"]), stripe_scan["scan"]["E"][5], rtol=0, atol=1e-6)
+    assert FI.LoadCheckpoint(run_dir)["flux"] == 1.0
+    np.testing.assert_allclose(FI.ReadFluxScan(run_dir)["flux"], [0.0, 0.25, 0.5, 0.75, 1.0])
+
+
+def test_half_step_is_accepted_after_an_energy_rejection(stripe_init, tmp_path, monkeypatch):
+    """ a step of 0.25 stopped by the energy (the bound raised above its energy) is redone, and accepted, as two of
+        0.125; the bound of each step comes from the energy of the last accepted flux """
+    run_dir, bound, calls = _Dir(tmp_path / "half"), FI.MinimalStepEnergy, []
+
+    def Bound(ramp, value, E_prev, max_E_drop):
+        calls.append((value, E_prev))
+        return 0.0 if value == 0.25 and len(calls) == 1 else bound(ramp, value, E_prev, max_E_drop)
+
+    monkeypatch.setattr(FI, "MinimalStepEnergy", Bound)
+    scan = _Run(run_dir, stripe_init, 0.25)
+    np.testing.assert_allclose(scan["flux"], [0.0, 0.125, 0.25])
+    assert [float(r["flux_to"]) for r in _Rejected(run_dir)] == [0.25]
+    assert [c[0] for c in calls] == [0.25, 0.125, 0.25]
+    np.testing.assert_allclose([c[1] for c in calls], scan["E"][[0, 0, 1]], rtol=0, atol=1e-14)
+
+
+def test_first_sweep_energy_does_not_count(stripe_init):
+    """ the energy after the first sweep, with the environments of the previous flux, is below the previous energy
+        although the converged energy is above it: the DMRG goes on; from the second sweep on it is above """
+    lat = _stripe_lattice()
+    with open(stripe_init + "psi_gs.pkl", "rb") as f:
+        psi = pickle.load(f)
+    run = FI._FluxRun(None, lat, None, None, J2, DELZ, None, False, 0)
+    eng, E0, _ = run.run_dmrg(psi, 0.0, FI.FluxDMRGOptions(CHI, 6, start_env=10))
+    eng, E, _ = run.run_dmrg(eng.psi.copy(), 0.1, FI.FluxDMRGOptions(CHI, 5, 5), eng.env.get_initialization_data(),
+                             FI.MinimalStepEnergy("flux", 0.1, E0, 1e-7))
+    energies = np.array(eng.sweep_stats["E"])
+    assert energies[0] < E0 - 1e-5
+    assert np.all(energies[1:] > E0) and E > E0
+
+
 # ---------------------------------------------------------------- 1. end to end
 
 def test_end_to_end_run_saves_everything(e2e_run):
@@ -243,7 +315,7 @@ def test_finite_flux_insertion_follows_exact_ground_state(tmp_path):
         pickle.dump(psi, f)
     scan = FI.TriangularFluxInsertionJ1J2DMRG(2, 2, "open-periodic", "finite", geometry="XC", initial_psi_dir=init_dir,
                                               J2=J2_, chi_max=16, flux_max=1.5, flux_step=0.25, results_dir=run_dir,
-                                              max_E_err=1e-12, max_S_err=1e-10)
+                                              max_E_err=1e-12, max_S_err=1e-10, max_E_drop=None)
     # the whole overlap of the finite MPS drops below min_fidelity near pi, where the steps are refined
     for flux in np.arange(7) * 0.25:
         assert np.any(np.isclose(scan["flux"], flux)), flux
@@ -438,6 +510,7 @@ def test_cluster_input_round_trip(tmp_path, monkeypatch):
     assert received["flux_max"] == 2.0 and received["flux_step"] == 0.1 and received["max_sweeps"] == 5
     # the defaults of the parameters left out of the input file
     assert received["max_infidelity_ratio"] == 10.0 and received["save_correlations"] is True
+    assert received["max_E_drop"] == 1e-7
     assert received["initial_psi_fname"] is None and received["min_start_fidelity"] == 0.999
     # the runner's function takes them all
     import inspect

@@ -288,7 +288,7 @@ def TestFreeFermionsSpinCorrelations():
     C_x_exact, _ = CalculateExactCMatrixForPiFlux(0, pi_flux_parameters, model_type_dirac,
                                                   abs_magz=Lx*Ly)
 
-    spin_spin_corr = FreeFermionSpinCorrelations(C_x_exact)
+    spin_spin_corr = FreeFermionSpinCorrelations(C_x_exact, pi_flux_parameters["particle_hole"])
     spin_triangular_lat = BuildTriangularLattice(Lx, Ly, site, "finite", ("open", "periodic"),
                                                  "XC")
     momentum_space = True

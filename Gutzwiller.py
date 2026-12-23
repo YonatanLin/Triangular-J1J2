@@ -2586,7 +2586,7 @@ def checkPiFluxFreeSpinCorrelations():
     C_x_exact, _ = CalculateExactCMatrixForPiFlux(gs_manifold_index, pi_flux_parameters,
                                                   model_type_dirac, abs_magz=abs_magz)
     fig_exact, ax_exact = plt.subplots(figsize=(5, 6))
-    spin_spin_corr = FreeFermionSpinCorrelations(C_x_exact)
+    spin_spin_corr = FreeFermionSpinCorrelations(C_x_exact, pi_flux_parameters["particle_hole"])
     spin_triangular_lat = BuildTriangularLattice(Lx, Ly, site, "finite", bc_exact, geometry)
 
     special_bz_points = getTriangularLatticeSpecielBzPoints()
@@ -2651,7 +2651,7 @@ def checkXC8SlaterCorrelations():
         #rel_diff[np.abs(C_x_temfpy) < 1e-12] = 0.0
         #ImshowMatrix(ax_diff, fig_diff, X, Y, rel_diff)
     else:
-        spin_spin_corr = FreeFermionSpinCorrelations(C_x_exact)
+        spin_spin_corr = FreeFermionSpinCorrelations(C_x_exact, pi_flux_parameters["particle_hole"])
         spin_triangular_lat = BuildTriangularLattice(Lx, Ly, site, "finite", bc_exact, geometry)
         ks, C_k = ComputeMomentumSpaceStructureFactor(spin_spin_corr, spin_triangular_lat)
         plot_structure_factor(ks, C_k, triangular_lat, ax_exact)

@@ -412,22 +412,24 @@ def test_wrapper_sources_julia_setup(tmp_path):
 
 @pytest.mark.skipif(BASH is None, reason="no bash")
 def test_wrapper_passes_arguments_to_julia(tmp_path):
-    result, julia_args, python_args = RunWrapper(tmp_path, ["/runs/case/geometry.json", "-0.02", "1", "500-1000-2000",
-                                                            "20", "1e-07", "None", "16", "20000", "/runs/case"])
+    out_dir = (tmp_path / "case").as_posix()  # created by the wrapper
+    geometry = out_dir + "/geometry.json"
+    result, julia_args, python_args = RunWrapper(tmp_path, [geometry, "-0.02", "1", "500-1000-2000", "20", "1e-07",
+                                                            "None", "16", "20000", out_dir])
     assert result.returncode == 0, result.stderr
     assert julia_args[0] == "--project=" + (CODE_DIR / "SU2DMRG" / "cluster_env").as_posix()
-    # cpus julia and BLAS threads, cpus / 2 GC threads; the heap size hint 90% of the memory request
-    assert julia_args[1:5] == ["-t", "16", "--gcthreads=8", "--heap-size-hint=18000M"]
+    # 2 julia threads x cpus / 2 BLAS threads, cpus / 2 GC threads; the heap size hint 90% of the memory request
+    assert julia_args[1:5] == ["-t", "2", "--gcthreads=8", "--heap-size-hint=18000M"]
     assert julia_args[5] == (CODE_DIR / "SU2DMRG" / "run_su2_dmrg.jl").as_posix()
-    assert julia_args[6:] == ["/runs/case/geometry.json", "-0.02", "/runs/case", "--D", "500,1000,2000",
-                              "--iters", "20", "--svd_min", "1e-07", "--sector", "1", "--blas_threads", "16"]
+    assert julia_args[6:] == [geometry, "-0.02", out_dir, "--D", "500,1000,2000",
+                              "--iters", "20", "--svd_min", "1e-07", "--sector", "1", "--blas_threads", "8"]
     # sweeps per D: "-" separated as the D list (condor splits queue items on commas)
-    _, julia_args, _ = RunWrapper(tmp_path, ["/runs/case/geometry.json", "-0.02", "1", "500-1000-2000", "6-4-2",
-                                             "1e-07", "None", "16", "20000", "/runs/case"])
+    _, julia_args, python_args = RunWrapper(tmp_path, [geometry, "-0.02", "1", "500-1000-2000", "6-4-2", "1e-07",
+                                                       "None", "16", "20000", out_dir])
     assert julia_args[julia_args.index("--iters") + 1] == "6,4,2"
     # then the correlation output from the julia run's spin_corr_x.csv
     script = CODE_DIR / "SU2DMRG" / "correlations_output.py"
-    assert python_args == [script.as_posix(), "/runs/case"]
+    assert python_args == [script.as_posix(), out_dir]
     for path in (CODE_DIR / "SU2DMRG" / "cluster_env" / "Project.toml", CODE_DIR / "SU2DMRG" / "run_su2_dmrg.jl",
                  script):
         assert path.is_file()
@@ -435,24 +437,28 @@ def test_wrapper_passes_arguments_to_julia(tmp_path):
 
 @pytest.mark.skipif(BASH is None, reason="no bash")
 def test_wrapper_init_and_errors(tmp_path):
-    _, julia_args, _ = RunWrapper(tmp_path, ["/c/geometry.json", "0.1", "0", "3000", "10", "1e-08", "/old/psi.jld2",
-                                             "8", "10000", "/c"])
+    out_dir = (tmp_path / "case").as_posix()  # created by the wrapper
+    geometry = out_dir + "/geometry.json"
+    _, julia_args, _ = RunWrapper(tmp_path, [geometry, "0.1", "0", "3000", "10", "1e-08", "/old/psi.jld2", "8", "10000",
+                                             out_dir])
     assert julia_args[-2:] == ["--init", "/old/psi.jld2"]
     # svd_min None: julia's default, no --svd_min
-    result, julia_args, _ = RunWrapper(tmp_path, ["/c/geometry.json", "0.1", "0", "3000", "10", "None", "None", "8",
-                                                  "10000", "/c"])
+    result, julia_args, _ = RunWrapper(tmp_path, [geometry, "0.1", "0", "3000", "10", "None", "None", "8", "10000",
+                                                  out_dir])
     assert result.returncode == 0, result.stderr
     assert "--svd_min" not in julia_args and "None" not in julia_args
-    assert julia_args[6:] == ["/c/geometry.json", "0.1", "/c", "--D", "3000", "--iters", "10", "--sector", "0",
-                              "--blas_threads", "8"]
+    assert julia_args[6:] == [geometry, "0.1", out_dir, "--D", "3000", "--iters", "10", "--sector", "0",
+                              "--blas_threads", "4"]
     # julia failed (e.g. killed over memory): the job fails, without the correlation output
-    result, julia_args, python_args = RunWrapper(tmp_path, ["/c/geometry.json", "0.1", "0", "3000", "10", "1e-08",
-                                                            "None", "8", "10000", "/c"], julia_exit_code=137)
-    assert result.returncode == 137 and julia_args is not None and python_args is None
-    # one cpu: one GC thread
-    _, julia_args, _ = RunWrapper(tmp_path, ["/c/geometry.json", "0.1", "0", "3000", "10", "None", "None", "1",
-                                             "10000", "/c"])
+    result, julia_args, python_args = RunWrapper(tmp_path, [geometry, "0.1", "0", "3000", "10", "1e-08", "None", "8",
+                                                            "10000", out_dir], julia_exit_code=137)
+    assert result.returncode == 137 and julia_args is not None
+    # python ran at most the memory floor next to julia (killed when julia ends, maybe before it started)
+    assert python_args is None or python_args[0].endswith("/JobUtilities/memory_floor.py")
+    # one cpu: one julia, BLAS and GC thread
+    _, julia_args, _ = RunWrapper(tmp_path, [geometry, "0.1", "0", "3000", "10", "None", "None", "1", "10000", out_dir])
     assert julia_args[1:4] == ["-t", "1", "--gcthreads=1"]
+    assert julia_args[julia_args.index("--blas_threads") + 1] == "1"
     # wrong number of arguments: julia isn't run
     result, julia_args, python_args = RunWrapper(tmp_path, ["/c/geometry.json", "0.1", "0"])
     assert result.returncode == 1 and julia_args is None and python_args is None
@@ -562,14 +568,13 @@ def test_threads_benchmark(tmp_path):
     assert result.returncode == 0, result.stderr
     assert (out_dir / "psi_initial.jld2").read_text() == "state"  # a copy: a running job may overwrite psi.jld2
     calls = [call.strip("\n").split("\n") for call in (tmp_path / "julia_calls.txt").read_text().split("@@")][:-1]
-    names = ["openblas", "mkl", "mkl_gc", "mkl_half", "mkl_quarter"]  # the default settings
+    names = ["mkl_gc", "j2", "j4", "j8"]  # the default settings
     assert len(calls) == len(names)
     settings = [(call[0], call[call.index("-t") + 1], call[call.index("--blas_threads") + 1],
                  [a for a in call if a.startswith("--gcthreads")]) for call in calls]
-    assert settings == [("SU2DMRG_BLAS=openblas", "1", "16", []), ("SU2DMRG_BLAS=mkl", "1", "16", []),
-                        ("SU2DMRG_BLAS=mkl", "1", "16", ["--gcthreads=8"]),
-                        ("SU2DMRG_BLAS=mkl", "1", "8", ["--gcthreads=4"]),
-                        ("SU2DMRG_BLAS=mkl", "1", "4", ["--gcthreads=2"])]
+    # julia x BLAS threads = the 16 cpus, cpus / 2 GC threads
+    assert settings == [("SU2DMRG_BLAS=mkl", julia_threads, blas_threads, ["--gcthreads=8"])
+                        for julia_threads, blas_threads in (("1", "16"), ("2", "8"), ("4", "4"), ("8", "2"))]
     for call, name in zip(calls, names):
         script = call.index((CODE_DIR / "SU2DMRG" / "run_su2_dmrg.jl").as_posix())
         assert call[script + 1:script + 4] == ["/c/geometry.json", "0.125", (out_dir / name).as_posix()]

@@ -1,8 +1,9 @@
 """
 Tests for Gutzwiller.FreeFermionSpinCorrelations.
 
-The function takes the (2n x 2n) correlation matrix C (mode index 2*i + spin, spin 0=up, 1=down), where the down block
-is stored particle-hole transformed: C_down = 1 - C[dn, dn]^T. It returns the (n x n) matrix <S_i . S_j>.
+The function takes the (2n x 2n) correlation matrix C (mode index 2*i + spin, spin 0=up, 1=down). With particle_hole the
+down block is stored particle-hole transformed, C[dn, dn] = 1 - C_down^T, otherwise as it is, C[dn, dn] = C_down. It
+returns the (n x n) matrix <S_i . S_j>.
 The reference is exact diagonalisation (Jordan-Wigner) of a small Slater determinant with real orbitals.
 """
 import numpy as np
@@ -65,23 +66,24 @@ def _exact_spin_correlations(orbitals_up, orbitals_dn):
     return corr
 
 
-def _build_C(orbitals_up, orbitals_dn):
-    """Correlation matrix in the convention expected by FreeFermionSpinCorrelations."""
+def _build_C(orbitals_up, orbitals_dn, particle_hole=True):
+    """Correlation matrix in the convention expected by FreeFermionSpinCorrelations with particle_hole."""
     n = orbitals_up.shape[0]
     P_up = orbitals_up @ orbitals_up.T
     P_dn = orbitals_dn @ orbitals_dn.T
     C = np.zeros((2 * n, 2 * n))
     C[0::2, 0::2] = P_up
-    C[1::2, 1::2] = (np.eye(n) - P_dn).T  # so that I - C_dd^T = P_dn
+    C[1::2, 1::2] = (np.eye(n) - P_dn).T if particle_hole else P_dn  # particle_hole: so that I - C_dd^T = P_dn
     return C
 
 
+@pytest.mark.parametrize("particle_hole", [True, False])
 @pytest.mark.parametrize("n, n_up, n_dn, seed", [(3, 1, 1, 0), (4, 2, 2, 1), (4, 2, 1, 2), (4, 3, 1, 3), (3, 0, 2, 4)])
-def test_matches_exact_diagonalisation(n, n_up, n_dn, seed):
+def test_matches_exact_diagonalisation(n, n_up, n_dn, seed, particle_hole):
     rng = np.random.default_rng(seed)
     orb_up = _random_orbitals(rng, n, n_up)
     orb_dn = _random_orbitals(rng, n, n_dn)
-    result = FreeFermionSpinCorrelations(_build_C(orb_up, orb_dn))
+    result = FreeFermionSpinCorrelations(_build_C(orb_up, orb_dn, particle_hole), particle_hole)
     expected = _exact_spin_correlations(orb_up, orb_dn)
     assert result.shape == (n, n)
     np.testing.assert_allclose(result, expected, atol=1e-10)
@@ -91,7 +93,7 @@ def test_result_is_symmetric_and_real():
     rng = np.random.default_rng(10)
     orb_up = _random_orbitals(rng, 4, 2)
     orb_dn = _random_orbitals(rng, 4, 2)
-    result = FreeFermionSpinCorrelations(_build_C(orb_up, orb_dn))
+    result = FreeFermionSpinCorrelations(_build_C(orb_up, orb_dn), True)
     np.testing.assert_allclose(result.imag, 0, atol=1e-12)
     np.testing.assert_allclose(result, result.T, atol=1e-12)
 
@@ -101,7 +103,7 @@ def test_singly_occupied_sites_onsite_value():
     n = 4
     orb_up = np.eye(n)[:, :2]
     orb_dn = np.eye(n)[:, 2:]
-    result = FreeFermionSpinCorrelations(_build_C(orb_up, orb_dn))
+    result = FreeFermionSpinCorrelations(_build_C(orb_up, orb_dn), True)
     sz = np.array([0.5, 0.5, -0.5, -0.5])
     expected = np.outer(sz, sz) + np.diag(0.75 - sz ** 2)
     np.testing.assert_allclose(result, expected, atol=1e-12)
@@ -111,4 +113,4 @@ def test_non_hermitian_blocks_rejected():
     C = np.zeros((4, 4))
     C[0, 2] = 1.0  # C_up not hermitian
     with pytest.raises(AssertionError):
-        FreeFermionSpinCorrelations(C)
+        FreeFermionSpinCorrelations(C, True)

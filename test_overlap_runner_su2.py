@@ -147,7 +147,7 @@ def test_su2_run_without_u1_is_an_error(cases, tmp_path):
     for dir1, dir2 in ((su2_dir, tenpy_dir), (tenpy_dir, su2_dir)):
         with pytest.raises(FileNotFoundError, match="u1_mps.json"):
             CalculateOverlap(str(dir1), str(dir2))
-    assert not any(p.name.startswith("overlap_with") for p in (*su2_dir.iterdir(), *tenpy_dir.iterdir()))
+    assert not any(p.name.startswith("overlap_") for p in (*su2_dir.iterdir(), *tenpy_dir.iterdir()))
 
 
 def test_su2_run_with_a_psi_filename_is_an_error(cases, tmp_path):

@@ -169,6 +169,41 @@ def test_command_line_shift(states, tmp_path):
     assert result.returncode != 0 and "invalid choice" in result.stderr
 
 
+SHORT_RUN_NAMES = {
+    "infinite_init_stripe60_conserve_1_J2_0.125_chi_3000_maxsweeps_30_mix_0":
+        "init_stripe60_conserve_1_J2_0.125_chi_3000_maxsweeps_30_mix_0",
+    "Dirac_infinite_Lx_2_Ly_6_chi_3000_flux_0.0_YC_vpar_1": "Dirac_chi_3000_flux_0.0_vpar_1",
+    "Dirac_finite_Lx_16_Ly_4_chi_2000_flux_1.0_XC": "Dirac_chi_2000_flux_1.0",
+    "Dirac_infinite_Lx_2_Ly_6_chi_3000_flux_0.0_YC6-1_vpar_1": "Dirac_chi_3000_flux_0.0_YC6-1_vpar_1",  # helical: kept
+    "Dirac_infinite_Lx_2_Ly_6_chi_600_flux_0.0_YC_guessLx_12": "Dirac_chi_600_flux_0.0_guessLx_12",
+    "SU2_infinite_J2_0.125_sector_0_D_2000_iters_20": "SU2_J2_0.125_sector_0_D_2000_iters_20",
+    "infinite_Lx_2_Ly_6_YC": "infinite_Lx_2_Ly_6_YC",  # nothing else in it: the full name
+    "run2": "run2"}
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash")
+def test_output_and_log_names(tmp_path):
+    """ the result file and the log of SubmitOverlap.sh (a mock condor_submit): the same name, without the Lx, Ly, bc_MPS
+        and geometry of dir2 """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "condor_submit").write_text('#!/bin/bash\necho "condor_submit $*"\n', newline="\n")
+    (bin_dir / "condor_submit").chmod(0o755)
+    env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
+    dir1 = tmp_path / "run1"
+    dir1.mkdir()
+    for i, (name, short) in enumerate(SHORT_RUN_NAMES.items()):
+        dir2 = tmp_path / name
+        dir2.mkdir()
+        shift = i % 2
+        expected = f"overlap_{short}" + "_shifted" * shift
+        assert OverlapOutputFile(str(dir1), f"{dir2}/", shift=bool(shift)) == os.path.join(str(dir1), f"{expected}.txt")
+        result = subprocess.run([BASH, (CODE_DIR / "JobUtilities" / "SubmitOverlap.sh").as_posix(), dir1.as_posix(),
+                                 f"{dir2.as_posix()}/", "--shift", str(shift)], capture_output=True, text=True, env=env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert f" log_name={expected} " in result.stdout, result.stdout
+
+
 @pytest.mark.skipif(BASH is None, reason="no bash")
 def test_submit_overlap_shift_argument(tmp_path):
     """ SubmitOverlap.sh passes --shift to a mock condor_submit as shift=<0|1> (default 0), with the other arguments,
@@ -193,7 +228,7 @@ def test_submit_overlap_shift_argument(tmp_path):
         submitted = result.stdout.strip().splitlines()[-1]
         assert submitted.startswith("condor_submit ") and f" shift={shift}" in submitted, submitted
         assert "--shift" not in submitted
-        assert (" log_suffix=_shifted" in submitted) == (shift == 1), submitted
+        assert f" log_name=overlap_run2{'_shifted' * shift} " in submitted + " ", submitted
         for arg in args:
             if "=" in arg and not arg.startswith("--"):
                 assert f" {arg}" in submitted, submitted

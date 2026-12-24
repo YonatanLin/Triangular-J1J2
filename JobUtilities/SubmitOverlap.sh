@@ -4,7 +4,8 @@
 # The directories may be relative or have a trailing slash.
 # --shift 1: <psi1|T|psi2>, T the shift of psi2 by one column (Ly MPS sites); triangular YC iMPS only, else the job
 # fails (OverlapRunner.ColumnShiftLy). Default 0.
-# Log and result: <dir1>/overlap_with_<dir2 name>.{log,out,err,txt} (overlap_with_<dir2 name>_shifted.* for --shift 1)
+# Log and result: <dir1>/overlap_<dir2 name>.{log,out,err,txt} (overlap_<dir2 name>_shifted.* for --shift 1), the dir2
+# name without Lx, Ly, bc_MPS and geometry (OverlapRunner.ShortRunName).
 export PATH="/Local/ph_keselman/anaconda3/envs/tenpy/bin/:$PATH"
 # A directory of an SU(2) DMRG run uses its state converted to U(1), <dir>/u1 (an error if it has none).
 set -e
@@ -27,8 +28,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 case "$shift_columns" in
-    0) ;;
-    1) condor_args+=("log_suffix=_shifted") ;;
+    0) log_suffix="" ;;
+    1) log_suffix="_shifted" ;;
     *) echo "--shift is 0 or 1, not: $shift_columns"; exit 1 ;;
 esac
 for d in "$dir1" "$dir2"; do
@@ -40,5 +41,8 @@ for d in "$dir1" "$dir2"; do
         echo "SU(2) DMRG run, the U(1) state: $d/u1"
     fi
 done
-condor_submit "$(dirname "$(realpath "$0")")/SendJobsOverlap.sub" dir1="$dir1" dir2="$dir2" shift="$shift_columns" \
-    "${condor_args[@]}"
+# as OverlapRunner.ShortRunName, so that the log is named as the result
+name2=$(basename "$dir2")
+short2=$(sed -E 's/.*/_&_/; s/_(infinite|finite)_/_/; s/_Lx_[0-9]+_/_/; s/_Ly_[0-9]+_/_/; s/_(YC|XC)_/_/; s/^_+//; s/_+$//' <<< "$name2")
+condor_submit "$(dirname "$(realpath "$0")")/SendJobsOverlap.sub" dir1="$dir1" dir2="$dir2" \
+    log_name="overlap_${short2:-$name2}$log_suffix" shift="$shift_columns" "${condor_args[@]}"

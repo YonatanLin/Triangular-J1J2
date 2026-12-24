@@ -11,8 +11,8 @@
     --shift 1: <psi1|T|psi2> instead, T the translation of the iMPS psi2 by one column, Ly MPS sites to the right
     (MPS.roll_mps_unit_cell(Ly)); only for an infinite MPS of the triangular YC cylinder, whose Ly is read from the
     lattice of dir2 and checked against its directory name (ColumnShiftLy), else an error.
-    Written to dir1/overlap_with_<dir2 name>.txt (_shifted.txt for --shift 1). Sent to the cluster by
-    JobUtilities/SendJobsOverlap.sub.
+    Written to dir1/overlap_<dir2 name>.txt (_shifted.txt for --shift 1), the dir2 name without Lx, Ly, bc_MPS and
+    geometry (ShortRunName). Sent to the cluster by JobUtilities/SubmitOverlap.sh.
 """
 import argparse
 import os
@@ -25,6 +25,8 @@ SU2_PSI_FILE, SU2_U1_DIR, SU2_U1_INDEX = "psi.jld2", "u1", "u1_mps.json"
 # the geometry directory of the DMRG and SU(2) DMRG runs (Main.TriangularGeometryDirName), the parent of a run directory
 TRIANGULAR_GEOMETRY_DIR_NAME = re.compile(r"Lx_\d+_Ly_(\d+)_bc_[op]+_(YC|XC)(?:_rm_.+)?")
 SHIFT_GEOMETRY = "YC"  # the only geometry of --shift
+# the parts of a run directory name left out of the output file name, also in JobUtilities/SubmitOverlap.sh (the log)
+SHARED_NAME_PARTS = (r"_(infinite|finite)_", r"_Lx_[0-9]+_", r"_Ly_[0-9]+_", r"_(YC|XC)_")
 
 
 def IsSU2Run(results_dir):
@@ -212,9 +214,19 @@ def ShiftByOneColumn(psi, Ly):
     psi.roll_mps_unit_cell(Ly)
 
 
+def ShortRunName(results_dir):
+    """ the name of results_dir without its bc_MPS, Lx, Ly and geometry (YC, XC), which are those of the other run of the
+        overlap (CheckSameLattice). The helical YC<Ly>-1 stays: the site positions don't tell it from YC. The full name
+        if nothing else is in it. """
+    name = os.path.basename(os.path.normpath(results_dir))
+    short = f"_{name}_"
+    for part in SHARED_NAME_PARTS:
+        short = re.sub(part, "_", short, count=1)
+    return short.strip("_") or name
+
+
 def OverlapOutputFile(dir1, dir2, shift=False):
-    name = os.path.basename(os.path.normpath(dir2))
-    return os.path.join(dir1, f"overlap_with_{name}{'_shifted' if shift else ''}.txt")
+    return os.path.join(dir1, f"overlap_{ShortRunName(dir2)}{'_shifted' if shift else ''}.txt")
 
 
 def CalculateOverlap(dir1, dir2, psi1_filename="auto", psi2_filename="auto", shift=False):

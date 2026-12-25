@@ -1,3 +1,7 @@
+# Gutzwiller projected states of the triangular lattice, one job per line of gutz_condor_cases.txt, written by
+# CreateGutzwillerInput.py (its mem_MB column is the memory request of each job). From root_dir:
+#   python /srv01/technion/yonlin/scripts/Triangular-J1J2/CreateGutzwillerInput.py <results dir>/ <input file>
+#   condor_submit /srv01/technion/yonlin/scripts/Triangular-J1J2/JobUtilities/SendJobsGutzwiller.sub
 executable = /srv01/technion/yonlin/scripts/Triangular-J1J2/JobUtilities/RunGutzwiller.sh
 arguments = --Lx $(Lx) --Ly $(Ly) --chi $(chi) --flux $(flux) --geometry $(geometry) --bc_MPS $(bc_MPS) --gs_manifold_index $(gs_manifold_index) --model_type $(model_type) --norm_magz $(norm_magz) --monopole_Q $(monopole_Q) --svd_min $(svd_min) --jastrow_nn_zz $(jastrow_nn_zz) --jastrow_chi_max $(jastrow_chi_max) --jastrow_nn_xy $(jastrow_nn_xy) --jastrow_trotter_res $(jastrow_trotter_res) --z2_bond_sign $(z2_bond_sign) --virtual_parity $(virtual_parity) --helical $(helical) --remove_sites $(remove_sites) --circ_hopping $(circ_hopping) --nnn_hopping $(nnn_hopping) --gutz_method $(gutz_method) --sector_chi_max $(sector_chi_max) --iMPS_Lx_factor $(iMPS_Lx_factor) --fact_max_sweeps $(fact_max_sweeps) --z2_nematic_bond $(z2_nematic_bond) --nnn_pairing $(nnn_pairing) --onsite_pairing $(onsite_pairing) --fact_guess_Lx $(fact_guess_Lx) --fact_guess_sector_chi $(fact_guess_sector_chi) --fact_guess_chi $(fact_guess_chi)
 root_dir = /storage/ph_keselman/yonlin/TriangularJ1J2
@@ -9,18 +13,10 @@ output = $(case_folder)/$(log_name).out
 error = $(case_folder)/$(log_name).err
 
 request_cpus = 10
-RequestMemory = 369663.99999999994
+request_memory = $(mem_MB)
 
-chi_factor = real(7E-08) * real($(chi) * $(chi))
-#chi_factor = (real($(chi)) / 20000.0) * (real($(chi)) / 20000.0)
-base_memory = (real($(Lx) * $(Ly) * $(chi_factor)) + 1) * 1024
-memory = ifThenElse( "$(geometry)" == "XC", \
-                      2 * $(base_memory), \
-                      $(base_memory) )
-#			    $(memory), \
-#			    $(memory))
 Initialdir = $(case_folder)
 universe = vanilla
 input_file = $(root_dir)/gutz_condor_cases.txt
 
-queue Lx, Ly, chi, flux, geometry, bc_MPS, gs_manifold_index, model_type, norm_magz, monopole_Q, svd_min, jastrow_nn_zz, jastrow_chi_max, jastrow_nn_xy, jastrow_trotter_res, z2_bond_sign, virtual_parity, helical, remove_sites, circ_hopping, nnn_hopping, gutz_method, sector_chi_max, iMPS_Lx_factor, fact_max_sweeps, z2_nematic_bond, nnn_pairing, onsite_pairing, fact_guess_Lx, fact_guess_sector_chi, fact_guess_chi, case_folder_name from $(input_file)
+queue Lx, Ly, chi, flux, geometry, bc_MPS, gs_manifold_index, model_type, norm_magz, monopole_Q, svd_min, jastrow_nn_zz, jastrow_chi_max, jastrow_nn_xy, jastrow_trotter_res, z2_bond_sign, virtual_parity, helical, remove_sites, circ_hopping, nnn_hopping, gutz_method, sector_chi_max, iMPS_Lx_factor, fact_max_sweeps, z2_nematic_bond, nnn_pairing, onsite_pairing, fact_guess_Lx, fact_guess_sector_chi, fact_guess_chi, mem_MB, case_folder_name from $(input_file)

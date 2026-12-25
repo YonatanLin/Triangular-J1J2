@@ -262,7 +262,7 @@ def test_fit_initial_guess_inputs_reach_the_cluster_job():
     arguments = re.findall(r"--(\w+) \$\((\w+)\)", re.search(r"^arguments = (.*)$", sub, re.M).group(1))
     expected = [p[0] for p in CIC.gutzwiller_input_params]
     # the submit file calls chi_max chi (argparse takes the unique prefix)
-    assert [("chi_max" if q == "chi" else q) for q in queue] == expected + ["case_folder_name"]
+    assert [("chi_max" if q == "chi" else q) for q in queue] == expected + ["mem_MB", "case_folder_name"]
     assert [("chi_max" if a == "chi" else a) for a, _ in arguments] == expected
     assert all(a == v for a, v in arguments)
 

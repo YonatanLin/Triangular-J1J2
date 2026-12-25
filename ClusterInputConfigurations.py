@@ -231,7 +231,9 @@ def RunFromCommandLine(input_params, run):
 
 
 def CreateTriangularCaseDirFromInputFile(main_results_dir, input_file, input_params, excluded_params,
-                                         dir_name_generator, condor_cases_filename):
+                                         dir_name_generator, condor_cases_filename, memory_MB=None):
+    """ memory_MB: a function of the parameters of a run (a dictionary, the values of the input file as strings) giving
+        its memory request in MB, written to the cases file before the case directory (None: no such column) """
     with open(input_file, "r") as file:
         input_file_lines = file.readlines()
     params_names = input_file_lines[0].strip().split(" ")
@@ -259,4 +261,8 @@ def CreateTriangularCaseDirFromInputFile(main_results_dir, input_file, input_par
         # all input params, with the defaults of the ones left out of the header, in the order of the .sub queue
         condor_params = [str(parsed_params.get(input_param_name(param), input_param_default(param)))
                          for param in input_params]
+        if memory_MB is not None:
+            mem_MB = memory_MB(kwargs)
+            condor_params.append(str(mem_MB))
+            print(f"{case_folder}: memory request {mem_MB} MB")
         input_for_condor.write(" ".join(condor_params) + " " + case_folder + "\n")

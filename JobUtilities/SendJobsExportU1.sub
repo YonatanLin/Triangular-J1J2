@@ -1,0 +1,17 @@
+# Convert the state psi.jld2 of an SU(2) DMRG run directory to U(1), <dir>/u1 (ExportU1.sh), if it has no u1 yet.
+# Full path:
+#   condor_submit SendJobsExportU1.sub dir=/storage/.../SU2_<run>
+# optional: mem=<MB>, cpus=<n>. Log, out and err: <dir>/export_u1.{log,out,err}
+executable = /bin/bash
+arguments = /srv01/technion/yonlin/scripts/Triangular-J1J2/JobUtilities/ExportU1.sh $(dir) $(cpus:4) $(mem:40000)
+
+log = $(dir)/export_u1.log
+output = $(dir)/export_u1.out
+error = $(dir)/export_u1.err
+
+request_cpus = $(cpus:4)
+request_memory = $(mem:40000)
+Initialdir = $(dir)
+universe = vanilla
+
+queue

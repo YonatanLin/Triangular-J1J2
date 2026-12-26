@@ -97,28 +97,34 @@ def dmrgMem(params_dict):
     return round(mem_req)
 
 def gutzwillerMem(params_dict):
-    # GB per chi^2 * area: the peaks of the PiFluxGutzwiller_10_31 runs (infinite YC, Ly 6-9, chi 8000-25000, real and
-    # complex) are 1.95e-8 - 2.70e-8; 3.2e-8 leaves ~18% above the largest (condor samples MemoryUsage only every
-    # few minutes, so the true peak can be higher). 15e-9 got runs held on memory.
+    # GB per chi^2 * area, from the peaks of the finished runs (condor samples MemoryUsage only every few minutes, so
+    # the true peak can be higher; 15e-9 got infinite runs held on memory):
+    # infinite: 1.4e-8 - 2.9e-8 (YC5-9, chi 3000-25000), growing with chi: 3.2e-8, 11% above the largest. chi is the
+    #           number of states kept: kept_chi (Gutzwiller.SlateriMPSKeptChi) when svd_min keeps less than chi
+    # finite: 0.45e-8 - 0.77e-8 (YC6, Lx 10-18, chi 8000-15000): 1e-8, 30% above the largest
     chi, area = params_dict["chi"],  params_dict["area"]
     if params_dict.get("gutz_method", "temfpy") == "factorized":
         return factorizedGutzwillerMem(params_dict)
-    chi_factor = 3.2e-8 * chi**2
+    if params_dict["finite"] == "finite":
+        chi_factor = 1e-8 * chi**2
+    else:
+        chi_factor = 3.2e-8 * min(chi, params_dict.get("kept_chi") or chi)**2
     return ((chi_factor * area) + 1) * 1024
 
 
 def factorizedGutzwillerMem(params_dict):
     # the factorized projection (Gutzwiller.FactorizedGutzwillerProjection / ...Infinite) is dominated by its three
     # layer environments, chi * chi0^2 per site; 1.6e-8 GB per site * chi * chi0^2 is them dense and complex (16 bytes)
-    # on all sites. Measured: infinite YC5 (area 10), chi0 128, chi 256, Sz conserving: 0.18 GB peak (the dense
-    # bound is 0.67 GB). chi0 default as Main.ResolveSectorChiMax.
+    # on all sites. The peaks of the finished infinite runs (YC5-9, chi 1024-3500, chi0 500-2500) are 2.5e-9 - 3.6e-9:
+    # 4.2e-9, 16% above the largest. No finite run was measured: the dense bound. chi0 default as
+    # Main.ResolveSectorChiMax.
     chi, area, finite = params_dict["chi"], params_dict["area"], params_dict["finite"] == "finite"
     sector_chi = params_dict.get("sector_chi", "None")
     if sector_chi in (None, "None"):
         chi0 = math.ceil(math.sqrt(chi)) if finite else math.ceil(chi / 2)
     else:
         chi0 = int(sector_chi)
-    return round(((1.6e-8 * area * chi * chi0**2) + 1) * 1024)
+    return round((((1.6e-8 if finite else 4.2e-9) * area * chi * chi0**2) + 1) * 1024)
 
 
 if __name__ == "__main__":

@@ -1737,6 +1737,39 @@ def GetFluxSlaterMPS(spec, Lx, Ly, spinfull, site, slater_trunc_par, bc_MPS, gs_
     return psi_from_slater, C, lattice
 
 
+def NumKeptSchmidtStates(C_block, chi_max, svd_min):
+    """ number of Schmidt states temfpy keeps at a cut of a Slater determinant: the Schmidt values above svd_min times
+        the largest one, at most chi_max (when chi_max limits, temfpy keeps slightly fewer: it does not split a
+        degenerate multiplet). C_block: the correlation matrix of the sites on one side of the cut """
+    nu = np.linalg.eigvalsh(C_block)
+    nu = np.minimum(nu, 1 - nu).clip(0)
+    weights = np.ones(1)  # squared Schmidt values relative to the largest one: products of nu / (1 - nu) over modes
+    for ratio in np.sort(nu / (1 - nu))[::-1]:
+        excited = weights * ratio
+        excited = excited[excited >= svd_min ** 2]
+        if len(excited) == 0:
+            break
+        weights = np.concatenate([weights, excited])
+        if len(weights) >= chi_max:
+            return chi_max
+    return len(weights)
+
+
+def SlateriMPSKeptChi(spec, Lx, Ly, chi_max, svd_min, flux=0.0, gs_manifold_index=0, norm_magz=0., monopole_Q=0,
+                      min_columns=40):
+    """ root mean square over the cuts of the unit cell of the number of states kept in the Slater iMPS of
+        GetFluxSlaterMPS, without building it (chi_max when svd_min does not limit it). From the middle unit cell of
+        one finite cylinder of at least min_columns columns, in seconds """
+    site = FermionSite(conserve='N')
+    n_cells = 2 * int(np.ceil(min_columns / (2 * Lx)))
+    C, lat, _ = iMPSChainCMatrix(spec, site, Lx, Ly, True, spec.mean_field_params(flux, monopole_Q, True), n_cells,
+                                 gs_manifold_index, True, 1e-9, norm_magz)
+    start = int(lat.lat2mps_idx([n_cells // 2 * Lx, 0, 0]))
+    kept = [NumKeptSchmidtStates(C[:cut, :cut], chi_max, svd_min)
+            for cut in range(start, start + lat.N_sites // n_cells)]
+    return float(np.sqrt(np.mean(np.square(kept, dtype=float))))
+
+
 def TriangularPiFluxAnsatz(Lx=2, Ly=3, spinfull=True, bc_MPS="finite",
                            chi_max_temfpy = 1000, flux=0.0, geometry="YC", particle_hole=True,
                            gs_manifold_index=0, norm_magz=0, monopole_Q=0):

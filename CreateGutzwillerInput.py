@@ -10,8 +10,26 @@ line per run. gutz_condor_cases.txt gets the memory request of each run (Gutzwil
 """
 import sys
 from Main import CreateGutzwillerCaseDir
-from ClusterInputConfigurations import CreateTriangularCaseDirFromInputFile, gutzwiller_input_params
+from ClusterInputConfigurations import (CreateTriangularCaseDirFromInputFile, gutzwiller_input_params,
+                                        input_param_name, input_param_type)
 from JobUtilities.RunCondorWithReqMem import gutzwillerMem
+
+
+def KeptChi(params):
+    """ number of states that the TeMFpy iMPS run of params keeps (Gutzwiller.SlateriMPSKeptChi, in seconds), which its
+        svd_min can make less than chi_max; None: chi_max (the other runs, or no svd_min) """
+    types = {input_param_name(param): input_param_type(param) for param in gutzwiller_input_params}
+    p = {name: types[name](value) if isinstance(value, str) else value for name, value in params.items()}
+    if p["bc_MPS"] != "infinite" or p["gutz_method"] != "temfpy" or p.get("svd_min") is None:
+        return None
+    from Gutzwiller import SlateriMPSKeptChi, TriangularGutzwillerSpec  # only here: a slow import
+    spec = TriangularGutzwillerSpec(p["geometry"], p["model_type"],
+                                    **{name: p[name] for name in ("z2_bond_sign", "helical", "nnn_hopping",
+                                                                  "circ_hopping", "z2_nematic_bond", "nnn_pairing",
+                                                                  "onsite_pairing", "nn_pairing")})
+    return SlateriMPSKeptChi(spec, p["Lx"], p["Ly"], p["chi_max"], p["svd_min"], flux=p["flux"],
+                             gs_manifold_index=p["gs_manifold_index"], norm_magz=p["norm_magz"],
+                             monopole_Q=p["monopole_Q"])
 
 
 def GutzwillerMemoryMB(params):
@@ -20,7 +38,8 @@ def GutzwillerMemoryMB(params):
     # the XC unit cell has two spin sites (Main.TriangularXC)
     N_sites = int(params["Lx"]) * int(params["Ly"]) * (2 if params["geometry"] == "XC" else 1)
     return round(gutzwillerMem({"chi": int(params["chi_max"]), "area": N_sites, "finite": params["bc_MPS"],
-                                "gutz_method": params["gutz_method"], "sector_chi": params["sector_chi_max"]}))
+                                "gutz_method": params["gutz_method"], "sector_chi": params["sector_chi_max"],
+                                "kept_chi": KeptChi(params)}))
 
 
 if __name__ == "__main__":

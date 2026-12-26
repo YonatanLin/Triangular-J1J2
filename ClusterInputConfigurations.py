@@ -138,9 +138,9 @@ gutzwiller_input_params = [
     ("helical", parse_bool, False),
     ("remove_sites", optional_str, None),  # None: the full cylinder; edges: one spin site (both fermion flavors)
                                            # removed on each open edge, the odd sector (see Main.ParseRemovedSites)
-    ("circ_hopping", float, 1.0),  # Dirac pi flux ansatz: hopping around the YC cylinder (e2 bonds) relative to the
-                                   # other NN bonds
-    ("nnn_hopping", float, 0.0),  # Dirac pi flux ansatz (U(1) only): the nematic NNN hopping on the e1 + e2 and
+    ("circ_hopping", float, 1.0),  # Dirac pi flux, Z2{pi}A and Z2{pi}B ansatze: hopping around the YC cylinder (e2
+                                   # bonds) relative to the other NN bonds
+    ("nnn_hopping", float, 0.0),  # Dirac pi flux and Z2{pi}A ansatze: the nematic NNN hopping on the e1 + e2 and
                                   # 2 e2 - e1 bonds (Gutzwiller.MonopoleCondensatePiFluxModel.AddNNNHopping);
                                   # _tnnn_<nnn_hopping> in the dir name when nonzero
     ("gutz_method", str, "temfpy"),  # temfpy: abrikosov_ph of the interleaved Slater MPS (bond dimension chi_max);
@@ -161,6 +161,10 @@ gutzwiller_input_params = [
                                   # Dirac pi flux hoppings; _dnnn_<nnn_pairing> in the dir name of every Z2piB run
     ("onsite_pairing", float, 0.0),  # Z2{pi}A ansatz (model_type Z2piA): the on-site singlet pairing zeta on top of the
                                      # Dirac pi flux hoppings; _zeta_<onsite_pairing> in the dir name of every Z2piA run
+    ("nn_pairing", float, 0.0),  # nematic Z2{pi}B ansatz (model_type Z2piB, Lu's nematic No. 18): the NN singlet pairing
+                                 # on the e1 and e2 - e1 bonds, with opposite ratios to the hoppings
+                                 # (Gutzwiller.MonopoleCondensatePiFluxModel.AddNNPairing); _dnn_<nn_pairing> in the dir
+                                 # name when nonzero
     # the initial guess of the factorized iMPS fit (Main.FactGuessDirTag; factorized iMPS only), each None for its
     # default and in the dir name when not the default:
     ("fact_guess_Lx", optional_int, None),  # least columns of the shorter finite cylinder (rounded up to an even number
@@ -175,7 +179,7 @@ gutzwiller_input_params = [
 triangular_only_gutzwiller_params = ("geometry", "model_type", "z2_bond_sign", "helical", "remove_sites",
                                      "circ_hopping", "nnn_hopping", "gutz_method", "sector_chi_max", "iMPS_Lx_factor",
                                      "fact_max_sweeps", "z2_nematic_bond", "nnn_pairing", "onsite_pairing",
-                                     "fact_guess_Lx", "fact_guess_sector_chi", "fact_guess_chi")
+                                     "nn_pairing", "fact_guess_Lx", "fact_guess_sector_chi", "fact_guess_chi")
 kagome_gutzwiller_input_params = [param for param in gutzwiller_input_params
                                   if param[0] not in triangular_only_gutzwiller_params]
 

@@ -215,5 +215,108 @@
     -1.0
    ]
   }
+ },
+ "E": {
+  "pairing_dims_onsite_NN_NNN": {
+   "(-1, -1)": [
+    0,
+    2,
+    1
+   ],
+   "(1, -1)": [
+    0,
+    1,
+    2
+   ],
+   "(1, 1)": [
+    1,
+    0,
+    0
+   ],
+   "(-1, 1)": [
+    0,
+    0,
+    0
+   ]
+  },
+  "nn_pairing_18_even_odd_columns": {
+   "(1, 0)": [
+    1.0,
+    1.0
+   ],
+   "(0, 1)": [
+    0.0,
+    0.0
+   ],
+   "(-1, 1)": [
+    -1.0,
+    1.0
+   ]
+  },
+  "with_C6_+1": [
+   0,
+   0
+  ],
+  "with_C6_-1": [
+   0,
+   1
+  ],
+  "max_spectrum_difference_18": 1.3322676295501878e-14,
+  "nodes_18": {
+   "b=1.0, r=0.9": {
+    "extra nodes": false,
+    "k1/pi": null,
+    "min E/distance": 0.2787109582706936
+   },
+   "b=1.0, r=1.2": {
+    "extra nodes": true,
+    "k1/pi": 0.15540056182620027,
+    "min E/distance": 0.5555355854761582
+   },
+   "b=1.0, r=1.5": {
+    "extra nodes": true,
+    "k1/pi": 0.29021531162758313,
+    "min E/distance": 0.2802440527319571
+   },
+   "b=1.0, r=1.8": {
+    "extra nodes": false,
+    "k1/pi": null,
+    "min E/distance": 0.08616776026010607
+   },
+   "b=0.77, r=1.2": {
+    "extra nodes": true,
+    "k1/pi": 0.2084872199861463,
+    "min E/distance": 0.3425656636759681
+   }
+  },
+  "model_nn_pairing_is_the_pattern": true
+ },
+ "F": {
+  "with_C6_+1": 0,
+  "with_C6_-1": 1,
+  "max_spectrum_difference": 1.7763568394002505e-14,
+  "theta_90_is_a_hopping_state": 1.0564226065268585e-14,
+  "nodes_10": {
+   "b=1.0, theta=60": {
+    "min E/distance": 0.7267106430502788,
+    "rho < |dz| somewhere": true
+   },
+   "b=1.3, theta=80": {
+    "min E/distance": 0.2784880343650823,
+    "rho < |dz| somewhere": true
+   },
+   "b=0.69, theta=90": {
+    "min E/distance": 0.030787968658934694,
+    "rho < |dz| somewhere": false
+   },
+   "b=0.72, theta=90": {
+    "min E/distance": 0.00015066517050320958,
+    "rho < |dz| somewhere": true
+   },
+   "b=1.0, theta=90": {
+    "min E/distance": 0.0,
+    "rho < |dz| somewhere": true
+   }
+  }
  }
 }

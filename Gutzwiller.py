@@ -550,9 +550,13 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
         ansatz (AddNNNPairing; YC, particle-hole representation, flux 0 or 1), or the optional onsite_pairing (zeta of
         Iqbal et al.): the on-site singlet pairing of the gapped Z2{pi}A ansatz (AddOnsitePairing; YC, particle-hole
         representation, flux 0 or 1). The two belong to different PSGs (No. 18 and No. 20 of Lu), together they break
-        lattice symmetries, so at most one of them is nonzero. The optional nnn_hopping is the nematic NNN hopping of
-        the U(1) ansatz (AddNNNHopping; non helical YC, no monopole flux), so only without the pairings; circ_hopping
-        is the other nematic amplitude allowed up to NNN, the hopping on the e2 bonds around the YC cylinder.
+        lattice symmetries, so at most one of them is nonzero. The optional nn_pairing is the NN singlet pairing of the
+        nematic descendant of No. 18 (AddNNPairing; non helical YC, particle-hole representation, flux 0 or 1), with
+        or without nnn_pairing and circ_hopping. The optional nnn_hopping is the nematic NNN hopping of
+        the U(1) ansatz (AddNNNHopping; non helical YC, no monopole flux), so only without the NN and NNN pairings;
+        circ_hopping is the other nematic amplitude allowed up to NNN, the hopping on the e2 bonds around the YC
+        cylinder. With onsite_pairing the two are the nematic descendant of No. 20, which has the hoppings of the U(1)
+        ansatz and no other pairing up to NNN (PSG/nematic_psg.py, part E).
     """
     def init_terms(self, model_params):
         plus_hc = True
@@ -644,15 +648,20 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
 
         self.nnn_pairing = float(model_params.get("nnn_pairing", 0.0))
         self.onsite_pairing = float(model_params.get("onsite_pairing", 0.0))
-        assert self.nnn_pairing == 0.0 or self.onsite_pairing == 0.0, \
-            "the NNN (Z2{pi}B) and on-site (Z2{pi}A) pairings belong to different PSGs, together they break symmetries"
+        # NN singlet pairing of the nematic Z2{pi}B (Lu No. 18) ansatz
+        self.nn_pairing = float(model_params.get("nn_pairing", 0.0))
+        assert (self.nnn_pairing == 0.0 and self.nn_pairing == 0.0) or self.onsite_pairing == 0.0, \
+            ("the NN, NNN (Z2{pi}B) and on-site (Z2{pi}A) pairings belong to different PSGs, together they break "
+             "symmetries")
         if self.nnn_pairing != 0.0:
             self.AddNNNPairing(flux, monopole_Q)
+        if self.nn_pairing != 0.0:
+            self.AddNNPairing(flux, monopole_Q)
         if self.onsite_pairing != 0.0:
             self.AddOnsitePairing(flux, monopole_Q)
         if self.nnn_hopping != 0.0:
-            assert self.nnn_pairing == 0.0 and self.onsite_pairing == 0.0, \
-                "the NNN hopping is for the U(1) Dirac ansatz, without pairing"
+            assert self.nnn_pairing == 0.0 and self.nn_pairing == 0.0, \
+                "the NNN hopping is for the ansatze without pairing (U(1) Dirac) or with the on-site one only (Z2{pi}A)"
             self.AddNNNHopping(flux, monopole_Q, particle_hole)
 
     def AddNNNHopping(self, flux, monopole_Q, particle_hole):
@@ -692,6 +701,7 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
             representation (h_i = c^dag_i,down) it is onsite_pairing * (c^dag_i,up h_i + h.c.). With the real hoppings t
             of flux 0 or pi (no monopole) the hole block is -t, so the pairing anticommutes with the hoppings:
             E = +-sqrt(eps^2 + zeta^2), eps the spectrum of t, a gap |zeta| at the Dirac points (the singlet mass).
+            This holds also with circ_hopping and nnn_hopping, the nematic descendant (test_pi_flux_onsite_pairing.py).
         """
         lat = self.lat
         assert len(lat.unit_cell_positions) == 2 and not isinstance(lat, TriangularXC), \
@@ -700,6 +710,27 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
         assert abs(flux) < 1e-15 or abs(flux - pi) < 1e-15, "a Z2 ansatz only allows the fluxes 0 and pi"
         # unit cell 0: up spinon, 1: down hole of the same site
         self.add_coupling(self.onsite_pairing, 0, "Cd", 1, "C", [0, 0], plus_hc=True)
+
+    def AddNNPairing(self, flux, monopole_Q):
+        """
+            NN singlet pairing nn_pairing * s_ij (c^dag_i,up c^dag_j,down + c^dag_j,up c^dag_i,down + h.c.) of the nematic
+            descendant of the Z2{pi}B ansatz (nematic No. 18 of Lu, PRB 93, 165113), with the signs s_ij of
+            PI_FLUX_NN_PAIRING_SIGNS: on the bonds e1 and e2 - e1, which the mirror of the YC cylinder exchanges, with
+            opposite ratios +nn_pairing and -nn_pairing to the hoppings (of magnitude 1), and none on e2 (around the
+            cylinder). The only NN pairing of that PSG, forbidden by C6 (PSG/nematic_nnn_hopping.pdf,
+            test_pi_flux_nn_pairing.py). nn_pairing -> -nn_pairing is a gauge transformation (at nnn_pairing = 0).
+            The flux phi of the rhombus of the e1 and e2 - e1 bonds changes, cos(phi) = -cos(4 arctan(nn_pairing)): pi at
+            0, 0 at 1. The Dirac nodes stay at +-M/2; at nn_pairing = 1 the whole lines k.a2 = +-pi/2 are at zero energy,
+            and beyond it more nodes leave them, up to nn_pairing = sqrt(1 + 2 circ_hopping^2).
+            In the particle-hole representation (h_j = c^dag_j,down) it is
+            nn_pairing * s_ij (c^dag_i,up h_j + c^dag_j,up h_i) + h.c.
+            flux (0 or pi): the bonds crossing the y boundary change sign for pi, as the hoppings.
+        """
+        lat = self.lat
+        assert not isinstance(lat, TriangularXC), "the NN pairing is implemented for YC only"
+        assert lat.boundary_conditions[1] == "periodic", "the NN pairing is not implemented for the helical cylinder"
+        assert len(lat.unit_cell_positions) == 2, "the NN pairing needs the particle-hole representation"
+        self._AddSignedPairing(self.nn_pairing, "nearest_neighbors", PI_FLUX_NN_PAIRING_SIGNS, flux, monopole_Q)
 
     def AddNNNPairing(self, flux, monopole_Q):
         """
@@ -713,19 +744,28 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
         assert not isinstance(lat, TriangularXC), "the NNN pairing is implemented for YC only"
         assert lat.boundary_conditions[1] == "periodic", "the NNN pairing is not implemented for the helical cylinder"
         assert len(lat.unit_cell_positions) == 2, "the NNN pairing needs the particle-hole representation"
+        self._AddSignedPairing(self.nnn_pairing, "next_nearest_neighbors", PI_FLUX_NNN_PAIRING_SIGNS, flux, monopole_Q)
+
+    def _AddSignedPairing(self, amplitude, pairs, signs_dict, flux, monopole_Q):
+        """ amplitude * signs_dict[dr](x) (c^dag_i,up h_j + c^dag_j,up h_i) + h.c. on the bonds dr of lat.pairs[pairs]
+            that are in signs_dict (x the column of i, j = i + dr), see AddNNPairing, AddNNNPairing """
+        lat = self.lat
         assert monopole_Q == 0, "a pairing allows no monopole flux"
         assert abs(flux) < 1e-15 or abs(flux - pi) < 1e-15, "a Z2 ansatz only allows the fluxes 0 and pi"
         assert lat.Ls[0] % 2 == 0 or lat.boundary_conditions[0] != "periodic", "the pi flux cell is 2 columns wide"
-        for u1, u2, dr in lat.pairs["next_nearest_neighbors"]:
+        assert set(signs_dict) <= {(int(dr[0]), int(dr[1])) for _, _, dr in lat.pairs[pairs]}
+        for u1, u2, dr in lat.pairs[pairs]:
             assert u1 == u2
             dr_tuple = (int(dr[0]), int(dr[1]))
+            if dr_tuple not in signs_dict:
+                continue  # no pairing on this bond
             shape, shift = lat.coupling_shape(dr)
             x1 = np.arange(shape[0])[:, None] - shift[0] + np.zeros((1, shape[1]), dtype=int)  # column of site i
-            signs = PI_FLUX_NNN_PAIRING_SIGNS[dr_tuple](x1).astype(np.complex128)
+            signs = signs_dict[dr_tuple](x1).astype(np.complex128)
             seam_signs = self.coupling_strength_add_ext_flux(signs, dr, [0, flux])
             assert np.max(np.abs(seam_signs.imag)) < 1e-12
             # u1 = 0: c^dag_i,up h_j; u1 = 1: h^dag_i c_j,up, the h.c. of c^dag_j,up h_i
-            self.add_coupling(self.nnn_pairing * seam_signs.real, u1, "Cd", 1 - u1, "C", dr, plus_hc=True)
+            self.add_coupling(amplitude * seam_signs.real, u1, "Cd", 1 - u1, "C", dr, plus_hc=True)
 
 
 # Signs s_ij(x) of the NNN singlet pairing of the Z2{pi}B ansatz (MonopoleCondensatePiFluxModel.AddNNNPairing) on the
@@ -737,6 +777,15 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
 PI_FLUX_NNN_PAIRING_SIGNS = {(1, 1): lambda x: 1 - 2 * (x % 2),
                              (-1, 2): lambda x: np.ones_like(x),
                              (-2, 1): lambda x: 1 - 2 * (x % 2)}
+
+# Signs s_ij(x) of the NN singlet pairing of the nematic Z2{pi}B ansatz (MonopoleCondensatePiFluxModel.AddNNPairing) on
+# the YC NN bond from the site i in column x to j = i + dr, in the gauge of the NN pi flux hoppings of
+# MonopoleCondensatePiFluxModel; e2 has none. The only real NN pairing pattern with
+# Delta_{g i, g j} = lam_g s^g_i s^g_j Delta_ij for T1, T2, the mirror (x, y) -> (-x, x + y) and the inversion, with s^g
+# those of the NN hoppings and the signs lam = (1, 1, 1, -1) of PI_FLUX_NNN_PAIRING_SIGNS (PSG/nematic_psg.py,
+# test_pi_flux_nn_pairing.py). It is +1 times the hopping sign on e1, -1 times it on e2 - e1
+PI_FLUX_NN_PAIRING_SIGNS = {(1, 0): lambda x: np.ones_like(x),
+                            (-1, 1): lambda x: 2 * (x % 2) - 1}
 
 # Signs s_ij(x) of the nematic NNN hopping of the U(1) Dirac ansatz (MonopoleCondensatePiFluxModel.AddNNNHopping) on the
 # YC NNN bond from the site i in column x to j = i + dr, in the gauge of the NN pi flux hoppings of
@@ -1253,7 +1302,8 @@ def CalculateExactCMatrixForMeanFieldModel(model, model_type, gs_manifold_index,
     if model_type in (model_type_Z2_pi_A, model_type_Z2_pi_B):
         # Z2{pi}B: the Dirac nodes of the 2D spectrum stay at +-M/2 (test_pi_flux_nnn_pairing.py): on the even Lx
         # cylinders whose cuts cross them the lowest levels are the bulk standing waves ~ v / Lx, not zero modes (also
-        # for the Dirac ansatz). Z2{pi}A: gapped, |E| >= |zeta| (test_pi_flux_onsite_pairing.py); at zeta = 0 the
+        # for the Dirac ansatz). With nn_pairing > 1 at flux 0 edge modes, split by a tunneling that is exponentially small
+        # in Lx, so too long cylinders are refused here. Z2{pi}A: gapped, |E| >= |zeta| (test_pi_flux_onsite_pairing.py); at zeta = 0 the
         # Dirac zero modes. So there is no occupation to choose
         assert not zero_modes, (f"zero modes of the {model_type} ansatz: their occupation (gs_manifold_index) is not "
                                 "implemented")
@@ -1400,10 +1450,13 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
     results_dir_name = "MonopoleCondensateGutzwiller/"
 
     def __init__(self, geometry, model_type, z2_bond_sign=1, helical=False, remove_sites=None, nnn_hopping=0.0,
-                 circ_hopping=1.0, z2_nematic_bond=Z2_NEMATIC_BOND_DEFAULT, nnn_pairing=0.0, onsite_pairing=0.0):
-        """ onsite_pairing: on-site singlet pairing zeta of the gapped Z2{pi}A ansatz (model_type_Z2_pi_A, the Dirac pi
+                 circ_hopping=1.0, z2_nematic_bond=Z2_NEMATIC_BOND_DEFAULT, nnn_pairing=0.0, onsite_pairing=0.0,
+                 nn_pairing=0.0):
+        """ nn_pairing: NN singlet pairing of the nematic Z2{pi}B ansatz (model_type_Z2_pi_B, Lu's nematic No. 18:
+                        MonopoleCondensatePiFluxModel.AddNNPairing; non helical YC only), 0 for the other ansatze
+            onsite_pairing: on-site singlet pairing zeta of the gapped Z2{pi}A ansatz (model_type_Z2_pi_A, the Dirac pi
                             flux hoppings plus MonopoleCondensatePiFluxModel.AddOnsitePairing; YC only), 0 for the
-                            other ansatze
+                            other ansatze. With circ_hopping and nnn_hopping: its nematic descendant
             nnn_pairing: NNN singlet pairing Delta^NNN of the Z2{pi}B ansatz (model_type_Z2_pi_B, the Dirac pi flux
                          hoppings plus MonopoleCondensatePiFluxModel.AddNNNPairing; non helical YC only), 0 for the
                          other ansatze
@@ -1413,21 +1466,22 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
             helical: the helical YC cylinder YCLy-1, see helical_bc_shift
             remove_sites: the spin sites removed from the finite cylinder (Main.ParseRemovedSites), the fermion lattice
                           without both flavors of each
-            nnn_hopping: nematic NNN hopping of the U(1) Dirac pi flux ansatz
-                         (MonopoleCondensatePiFluxModel.AddNNNHopping; non helical YC, no monopole flux), Lu's
-                         nematic No. 12 with circ_hopping; nonzero only for model_type_dirac, the U(1) ansatz.
-            circ_hopping: magnitude of the hopping on the bonds around the YC cylinder (e2) of the Dirac pi flux
-                          ansatz, relative to the e1 and e2 - e1 bonds (1: isotropic) """
+            nnn_hopping: nematic NNN hopping of the U(1) Dirac pi flux and Z2{pi}A ansatze
+                         (MonopoleCondensatePiFluxModel.AddNNNHopping; non helical YC, no monopole flux), with
+                         circ_hopping Lu's nematic No. 12 (model_type_dirac) and No. 20 (model_type_Z2_pi_A)
+            circ_hopping: magnitude of the hopping on the bonds around the YC cylinder (e2) of the Dirac pi flux,
+                          Z2{pi}A and Z2{pi}B ansatze, relative to the e1 and e2 - e1 bonds (1: isotropic) """
         assert (geometry == "XC" or geometry == "YC")
         assert not helical or geometry == "YC", "the helical cylinder is implemented for YC only"
         nnn_hopping = float(nnn_hopping)
         if nnn_hopping != 0.0:
-            assert model_type == model_type_dirac, \
-                "the NNN hopping is for the U(1) Dirac pi flux ansatz (model_type_dirac), not a pairing ansatz"
+            assert model_type in (model_type_dirac, model_type_Z2_pi_A), \
+                "the NNN hopping is for the U(1) Dirac pi flux and Z2{pi}A ansatze"
             assert geometry == "YC" and not helical, "the NNN hopping is implemented for the (non helical) YC cylinder"
         circ_hopping = float(circ_hopping)
         if circ_hopping != 1.0:
-            assert model_type == model_type_dirac, "the hopping anisotropy is implemented for the Dirac pi flux ansatz"
+            assert model_type in (model_type_dirac, model_type_Z2_pi_A, model_type_Z2_pi_B), \
+                "the hopping anisotropy is implemented for the Dirac pi flux, Z2{pi}A and Z2{pi}B ansatze"
             assert geometry == "YC" and not helical, \
                 "the hopping anisotropy is implemented for the (non helical) YC cylinder, whose e2 bonds go around it"
         self.geometry = geometry
@@ -1444,10 +1498,13 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
         self.nnn_hopping = nnn_hopping
         self.circ_hopping = circ_hopping
         self.nnn_pairing = float(nnn_pairing)
+        self.nn_pairing = float(nn_pairing)
         if model_type == model_type_Z2_pi_B:
-            assert geometry == "YC" and not helical, "the NNN pairing is implemented for the (non helical) YC cylinder"
+            assert geometry == "YC" and not helical, \
+                "the NN and NNN pairings are implemented for the (non helical) YC cylinder"
         else:
             assert self.nnn_pairing == 0.0, "nnn_pairing is for the Z2{pi}B ansatz"
+            assert self.nn_pairing == 0.0, "nn_pairing is for the (nematic) Z2{pi}B ansatz"
         self.onsite_pairing = float(onsite_pairing)
         if model_type == model_type_Z2_pi_A:
             assert geometry == "YC", "the on-site pairing is implemented for the YC cylinder"
@@ -1481,12 +1538,14 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
             assert particle_hole, "the Z2{pi}B ansatz with pairing needs the particle-hole representation"
             assert monopole_Q == 0, "the Z2{pi}B ansatz allows no monopole flux"
             return {"init_H_MPO": False, "monopole_Q": 0, "flux": flux, "particle_hole": particle_hole,
-                    "nnn_pairing": self.nnn_pairing}
+                    "nnn_pairing": self.nnn_pairing, "nn_pairing": self.nn_pairing,
+                    "circ_hopping": self.circ_hopping}
         elif self.model_type == model_type_Z2_pi_A:
             assert particle_hole, "the Z2{pi}A ansatz with pairing needs the particle-hole representation"
             assert monopole_Q == 0, "the Z2{pi}A ansatz allows no monopole flux"
             return {"init_H_MPO": False, "monopole_Q": 0, "flux": flux, "particle_hole": particle_hole,
-                    "onsite_pairing": self.onsite_pairing}
+                    "onsite_pairing": self.onsite_pairing, "nnn_hopping": self.nnn_hopping,
+                    "circ_hopping": self.circ_hopping}
         raise ValueError("inrecognized model type")
 
     def mean_field_model(self, model_params):
@@ -1522,7 +1581,8 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
                                        z2_bond_sign=z2_bond_sign, z2_nematic_bond=z2_nematic_bond, helical=self.helical,
                                        remove_sites=self.remove_sites, nnn_hopping=self.nnn_hopping,
                                        circ_hopping=self.circ_hopping, nnn_pairing=self.nnn_pairing,
-                                       onsite_pairing=self.onsite_pairing, **suffix_kwargs)
+                                       onsite_pairing=self.onsite_pairing, nn_pairing=self.nn_pairing,
+                                       **suffix_kwargs)
 
 
 class KagomeGutzwillerSpec(GutzwillerLatticeSpec):
@@ -2003,7 +2063,7 @@ def SpinonTriangularLatticeMeanFieldGutzwillerProjection(Ly, geometry, bc_MPS, g
                                                          z2_bond_sign=1, helical=False, remove_sites=None,
                                                          nnn_hopping=0.0, circ_hopping=1.0,
                                                          z2_nematic_bond=Z2_NEMATIC_BOND_DEFAULT, nnn_pairing=0.0,
-                                                         onsite_pairing=0.0, **kwargs):
+                                                         onsite_pairing=0.0, nn_pairing=0.0, **kwargs):
     """
         SpinonMeanFieldGutzwillerProjection of the triangular lattice ansatz of model_type.
         z2_bond_sign: sign of the bond amplitudes relative to mu, zeta in the Z2 ansatz (see Z2MeanFieldModel).
@@ -2012,16 +2072,18 @@ def SpinonTriangularLatticeMeanFieldGutzwillerProjection(Ly, geometry, bc_MPS, g
         helical: the helical YC cylinder YCLy-1 (see helical_bc_shift), YC only, without monopole flux.
         remove_sites: spin sites removed from the finite cylinder (Main.ParseRemovedSites; "edges": the odd sector),
                       the mean field ansatz on the fermion lattice without both flavors of each.
-        nnn_hopping: nematic NNN hopping of the U(1) Dirac pi flux ansatz, see TriangularGutzwillerSpec.
-        circ_hopping: hopping around the YC cylinder (e2 bonds) of the Dirac pi flux ansatz, relative to the other
-                      NN bonds.
+        nnn_hopping: nematic NNN hopping of the U(1) Dirac pi flux and Z2{pi}A ansatze, see TriangularGutzwillerSpec.
+        circ_hopping: hopping around the YC cylinder (e2 bonds) of the Dirac pi flux, Z2{pi}A and Z2{pi}B ansatze,
+                      relative to the other NN bonds.
+        nn_pairing: NN singlet pairing of the nematic Z2{pi}B ansatz (model_type_Z2_pi_B), see
+                    TriangularGutzwillerSpec.
         nnn_pairing: NNN singlet pairing Delta^NNN of the Z2{pi}B ansatz (model_type_Z2_pi_B), see
                      TriangularGutzwillerSpec.
         onsite_pairing: on-site singlet pairing zeta of the Z2{pi}A ansatz (model_type_Z2_pi_A), see
                         TriangularGutzwillerSpec.
     """
     spec = TriangularGutzwillerSpec(geometry, model_type, z2_bond_sign, helical, remove_sites, nnn_hopping,
-                                    circ_hopping, z2_nematic_bond, nnn_pairing, onsite_pairing)
+                                    circ_hopping, z2_nematic_bond, nnn_pairing, onsite_pairing, nn_pairing)
     SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, **kwargs)
 
 

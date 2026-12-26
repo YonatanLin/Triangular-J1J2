@@ -4,7 +4,7 @@
 \usetikzlibrary{arrows.meta}
 \newcommand{\eone}{e_1}
 \newcommand{\etwo}{e_2}
-\title{Nematic NNN hopping of the Dirac $\pi$-flux ansatz on the YC cylinder}
+\title{Nematic NNN hopping and NN pairing of the Dirac $\pi$-flux ansatz on the YC cylinder}
 \author{PSG derivation, \texttt{Code/PSG/nematic\_psg.py}}
 \date{}
 \begin{document}
@@ -26,6 +26,16 @@ $c$ is the new nematic NNN hopping. It lives on the two NNN directions $\eone+\e
 cylinder mirror exchanges, and vanishes on $\etwo-2\eone$. This is Lu's nematic No.~12 (the nematic U(1) Dirac state):
 all amplitudes are hoppings, so it is gapless and the factorized Gutzwiller route applies. With $C_6$ restored, $c=0$:
 the $\pi$-flux state has no symmetric NNN hopping.
+
+The same group allows three $\mathbb Z_2$ descendants of this state, Lu's nematic Nos.~10, 18 and 20
+(Sec.~\ref{sec:pairing}). The NN pairing of No.~18, in the same gauge and with $h=f^\dagger_\downarrow$, is
+\begin{equation}
+\Delta_{(x,y),(x+1,y)}=\Delta,\qquad \Delta_{(x,y),(x,y+1)}=0,\qquad \Delta_{(x,y),(x-1,y+1)}=+\Delta\,\sigma(x),
+\label{eq:pairing}
+\end{equation}
+i.e.\ the ratio $\Delta_{ij}/t_{ij}$ is $+r$ on $\eone$ and $-r$ on $\etwo-\eone$, $r=\Delta/a$. This is \texttt{nn\_pairing}.
+No.~10 with NN amplitudes can be written with a pairing on $\etwo$ only (Sec.~\ref{sec:ten}): $\etwo$ carries the hopping
+$b\cos\theta\,\sigma(x)$ and the pairing $b\sin\theta\,\sigma(x)$, and $\eone$, $\etwo-\eone$ keep their hoppings.
 
 \begin{figure}[h]
 \centering
@@ -116,16 +126,141 @@ $[1,1]\to\etwo$, $[2,1]\to\eone+\etwo$, $[1,2]\to2\etwo-\eone$ and $[1,-1]\to2\e
 the spectrum of his nematic No.~12 with $(a,b,c)\,\tau^1$ on ($[1,0]$, $[1,1]$, $[2,1]$) equals that of
 Eq.~\eqref{eq:result} with the same $(a,b,c)$ to $10^{-14}$ (four random sets).
 
+\section{Pairing: the nematic $\mathbb Z_2$ descendants}
+\label{sec:pairing}
+\paragraph{Condition.} Add a real singlet pairing,
+$H=\sum_{ij}\psi_i^\dagger u_{ij}\psi_j$ with $\psi=(f_\uparrow,f^\dagger_\downarrow)^T$ and
+$u_{ij}=t_{ij}\tau^3+\Delta_{ij}\tau^1$, $\Delta_{ij}=\Delta_{ji}$. (Time reversal removes the $\tau^2$ and $\tau^0$ parts.) A symmetry now
+acts with $u_{g(i)g(j)}=G_g(i)\,u_{ij}\,G_g(j)^\dagger$. The hoppings already fix $G_g(i)=s^g_i\,w_g$ up to the U(1)
+rotations $e^{i\theta\tau^3}$ that leave them invariant: $w_g$ commutes with $\tau^3$ for $\epsilon_g=+1$ and anticommutes with it
+for $\epsilon_g=-1$. Keeping the pairing real leaves $w_g\in\{1,i\tau^3\}$ and $\{i\tau^1,i\tau^2\}$ respectively, so
+\begin{equation}
+\Delta_{g(i)g(j)}=\lambda_g\,s^g_is^g_j\,\Delta_{ij},\qquad \lambda_g=\pm1 .
+\label{eq:psgpair}
+\end{equation}
+Unlike $\epsilon_g$, the signs $\lambda_g$ are free: they are what distinguishes the $\mathbb Z_2$ states. With
+$\lambda_{T_1}=\lambda_{T_2}=1$ there are four classes, solved as null spaces as before (part E):
+\begin{center}
+\begin{tabular}{ccccccl}
+\toprule
+$\lambda_{\sigma_c}$ & $\lambda_I$ & Lu & on-site & NN & NNN & pairing allowed\\
+\midrule
+$-$ & $-$ & 10 & 0 & 2 & 1 & all bonds that carry a hopping, with the signs of the hoppings\\
+$+$ & $-$ & 18 & 0 & 1 & 2 & NN: Eq.~\eqref{eq:pairing}; NNN: the pair, and $\etwo-2\eone$\\
+$+$ & $+$ & 20 & 1 & 0 & 0 & uniform on-site\\
+$-$ & $+$ & -- & 0 & 0 & 0 & none: the U(1) state No.~12\\
+\bottomrule
+\end{tabular}
+\end{center}
+(The middle columns count the free real amplitudes.) In No.~10 one of the two NN amplitudes is removed by a global rotation about
+$\tau^2$ (Sec.~\ref{sec:ten}); Lu's table keeps the one on $\eone$.
+
+\paragraph{Why No.~18 has this NN pairing.} Eq.~\eqref{eq:psgpair} with $\lambda_{\sigma_c}=+1$ has the opposite sign to the hopping,
+$\epsilon_{\sigma}=-1$, so the ratio $\Delta_{ij}/t_{ij}$, in which the gauge signs cancel, is odd under the mirror.
+\begin{enumerate}
+\item $\etwo$ is parallel to the axis: a mirror maps the bond to itself (up to a translation), so $\Delta/t=-\Delta/t=0$.
+\item $\eone\leftrightarrow\etwo-\eone$: the ratios are opposite, $+r$ and $-r$. One free amplitude.
+\item $I$ maps each NN bond to a parallel one with $\lambda_I=\epsilon_I$: the ratio is even, no constraint. On a site
+$\Delta_{ii}=\lambda_I\Delta_{ii}=0$.
+\item With $C_6$, $\eone\to\etwo$ and $\etwo$ has none, so $r=0$. This is why the symmetric No.~18 only has the NNN pairing
+\texttt{nnn\_pairing}, whose pair and $\etwo-2\eone$ amplitudes, independent here, $C_6$ locks together.
+\end{enumerate}
+The sign of $r$ is a gauge choice when there is no NNN pairing: $\tau^3$ conjugation takes $r\to-r$.
+
+\paragraph{Cross-check with Lu.} With all six amplitudes ($a,b,c$, the NN and the two NNN pairings) random, the spectrum of the state
+built from Lu's PSG No.~18 ($\eta_{12}=-1$, $g_\sigma=i\tau^3$, $g_{C_6}=i\tau^2$) equals ours to $10^{-14}$ for one fixed
+assignment of relative signs. The NN pairing of No.~10 and the on-site pairing of No.~20 agree to the same accuracy.
+
+\paragraph{Flux.} Write $u_{ij}=\pm|u|(\cos\theta\,\tau^3+\sin\theta\,\tau^1)$, with $\tan\theta=r$ on $\eone$, $-r$ on $\etwo-\eone$ and
+$0$ on $\etwo$. Two links multiply to a rotation, $u_1u_2\propto e^{\pm i(\theta_1-\theta_2)\tau^2}$, so the loops are SU(2) matrices and
+their gauge-invariant flux $\phi$, $\tfrac12{\rm Tr}\,W=\cos\phi$, is continuous. For the $\eone$, $\etwo-\eone$ rhombus
+\begin{equation}
+\cos\phi=-\cos(4\arctan r):\qquad \phi=\pi\ (r=0),\quad \phi=0\ (r=1).
+\end{equation}
+An odd loop, such as a triangle, has ${\rm Tr}\,W=0$: it is $\pm(\cos\alpha\,\tau^3+\sin\alpha\,\tau^1)$, with $\alpha=0,\pm2\theta$ for the
+three orders of the bonds of a triangle. For $r\neq0$ these do not commute, so the gauge group is $\mathbb Z_2$.
+
+\paragraph{Spectrum and nodes} (NN amplitudes, $a=1$, $c=0$). With $\vec d$ as above and $\mu$ the Nambu matrices,
+$H=\mu^3\,\vec d\cdot\vec\tau+r\mu^1(d_x\tau^x-d_y\tau^y)$, and with $\rho^2=d_x^2+d_y^2$
+\begin{equation}
+E^2=d_z^2+(1+r^2)\rho^2\pm2r\sqrt{d_z^2\rho^2+4d_x^2d_y^2}.
+\end{equation}
+Since $4d_x^2d_y^2\le\rho^4$, the lower branch vanishes only if $|d_x|=|d_y|$ and $d_z^2=(r^2-1)\rho^2$, or at $\vec d=0$:
+\begin{itemize}
+\item $r<1$: only the Dirac nodes $\pm M/2$ of the U(1) state.
+\item $r=1$: the lines $k_2=\pm\pi/2$ have zero energy (there $E=2\sqrt2\,|\cos k_1|\,|1\pm r|$ for any $r$). They contain the nodes and are
+the momentum cuts of YC6 with flux $\pi$. For $r<1$ the two terms of $H$ commute on them and the filled states do not depend
+on $r$; at $r=1$ they switch, so on such a cylinder the state jumps.
+\item $1<r<\sqrt{1+2b^2}$: additional nodes on $2k_1-k_2=\pm\pi/2$ (mod $2\pi$), at $\sin^2k_1=(r^2-1)/2b^2$. They leave $k_1=0,\pi$ at $r=1$ and merge
+with the Dirac nodes at $r=\sqrt{1+2b^2}$.
+\end{itemize}
+The closed form equals the torus spectrum, and a scan of the zone finds no other zeros.
+
+\section{No.~10 with NN amplitudes}
+\label{sec:ten}
+\paragraph{Ansatz.} Here $\lambda_g=\epsilon_g$ for every $g$, so the pairing obeys the same equation as the hopping and has its two
+NN solutions: on each class of bonds $\Delta_{ij}\propto t_{ij}$. There are two classes, ($\eone$, $\etwo-\eone$), which the mirror
+exchanges, and $\etwo$. So the links are
+\begin{equation}
+u_{ij}=\hat t_{ij}\times
+\begin{cases}
+a\,(\cos\theta_1\,\tau^3+\sin\theta_1\,\tau^1) & \text{on } \eone,\ \etwo-\eone\\
+b\,(\cos\theta_2\,\tau^3+\sin\theta_2\,\tau^1) & \text{on } \etwo
+\end{cases}
+\end{equation}
+with $\hat t_{ij}=\pm1$ the hopping signs of Eq.~\eqref{eq:result}. A global rotation about $\tau^2$ shifts both angles, so only
+$\theta=\theta_2-\theta_1$ matters, and we take $\theta_1=0$. With $a=1$ there are two parameters:
+\begin{equation}
+t_{\etwo}=b\cos\theta\,\sigma(x),\qquad \Delta_{\etwo}=b\sin\theta\,\sigma(x),\qquad 0\le\theta\le\pi/2 .
+\label{eq:ten}
+\end{equation}
+The range is enough: conjugation by $\tau^3$ takes $\theta\to-\theta$, and conjugation by $\tau^1$ with the gauge signs $(-1)^x$ takes
+$\theta\to\pi-\theta$. In the gauge of Lu's table, with a pairing $r$ on $\eone$, $\etwo-\eone$ and an $\etwo$ hopping $b_0$, it is
+$\tan\theta=r$ and $b=b_0/\sqrt{1+r^2}$. $\theta=0$ is No.~12 with \texttt{circ\_hopping} $b$.
+
+\paragraph{With $C_6$.} All NN bonds are then one class. $\lambda_{C_6}=-1$ gives $\theta=0$, a gauge copy of the U(1) Dirac state, and
+$\lambda_{C_6}=+1$ gives no NN pairing. So $\theta\ne0$ exists only in the nematic state.
+
+\paragraph{Flux.} The rhombus of $\eone$, $\etwo-\eone$ has collinear links and keeps flux $\pi$ for all $\theta$. The two rhombi
+that contain $\etwo$ have
+\begin{equation}
+\tfrac12{\rm Tr}\,W=-\cos2\theta:\qquad \phi=\pi\ (\theta=0),\quad \phi=\pi/2\ (\theta=\pi/4),\quad \phi=0\ (\theta=\pi/2).
+\end{equation}
+This is the opposite of No.~18, whose NN pairing changes the $\eone$, $\etwo-\eone$ rhombus the most. The triangles have ${\rm Tr}\,W=0$, and the three
+orders of the bonds commute only at $\theta=0$ and $\pi/2$. So the gauge group is $\mathbb Z_2$ for $0<\theta<\pi/2$, and U(1) at both ends.
+
+\paragraph{Spectrum and nodes.} With $\rho^2=d_x^2+d_y^2$ and $d_z=-2b\cos k_2$,
+$H=\mu^3(d_x\tau^x+d_y\tau^y+\cos\theta\,d_z\tau^z)+\sin\theta\,\mu^1d_z\tau^z$. The only terms that do not anticommute are $\mu^3(d_x\tau^x+d_y\tau^y)$ and
+$\mu^1\tau^z$, whose product adds $2\sin\theta\,d_z\,\mu^2(d_x\tau^y-d_y\tau^x)$ to $H^2$, with eigenvalues $\pm2\sin\theta\,|d_z|\rho$. Therefore
+\begin{equation}
+E^2=\rho^2+d_z^2\pm2\sin\theta\,|d_z|\,\rho=(\rho\pm\sin\theta\,|d_z|)^2+\cos^2\!\theta\,d_z^2 .
+\end{equation}
+\begin{itemize}
+\item $\theta<\pi/2$: $E=0$ needs $d_z=0$ and $\rho=0$, so the only zeros are the Dirac nodes $\pm M/2$, as in No.~12.
+\item $\theta=\pi/2$: $E=|\rho\pm|d_z||$. The state is gauge equivalent to the real hoppings $1$ on $\eone$, $b$ on $\etwo$ and $(-1)^x$ on $\etwo-\eone$.
+For $b>1/\sqrt2$ it has a spinon Fermi surface, $\rho=|d_z|$. For $b<1/\sqrt2$ there is none, the two commuting terms of $H$ are filled as at $b=0$,
+and the state does not depend on $b$.
+\item On the lines $k_2=\pm\pi/2$ (the nodal cuts of YC6 with flux $\pi$) $d_z=0$, so there the state depends on neither $b$ nor $\theta$.
+\end{itemize}
+Part F checks these statements on the $8\times8$ torus: the spectrum, the rotations and the fluxes to $10^{-13}$, and the zeros by a scan of the zone.
+
 \section{Relation to the code}
 With $a=1$, $c$ is \texttt{nnn\_hopping} and $b$ is \texttt{circ\_hopping} of
 \texttt{MonopoleCondensatePiFluxModel} (\texttt{AddNNNHopping}, signs \texttt{PI\_FLUX\_NNN\_HOPPING\_SIGNS}; a Gutzwiller
-input column, \texttt{\_tnnn\_<c>} in the directory name). It is accepted only for the U(1) Dirac ansatz (model type
-\texttt{Dirac}, no pairing) on the non-helical YC cylinder without monopole flux; \texttt{test\_pi\_flux\_nnn\_hopping.py}
+input column, \texttt{\_tnnn\_<c>} in the directory name). It is accepted for the U(1) Dirac ansatz (model type
+\texttt{Dirac}) and, with the on-site pairing \texttt{onsite\_pairing}, for the nematic No.~20 (model type \texttt{Z2piA}), on the non-helical YC cylinder without monopole flux; \texttt{test\_pi\_flux\_nnn\_hopping.py}
 tests it. It replaces the earlier disabled path hopping (amplitude $c\,t_{ik}t_{kj}$ through a fixed intermediate
 site). That hopping equals Eq.~\eqref{eq:result} on the pair bonds but also put $c(-1)^x$ on $\etwo-2\eone$, which
 violates (1), so it broke the mirror. It also broke the flat $k_2=0,\pi$ bands of $L_y=2$~mod~4; with
 Eq.~\eqref{eq:result} they stay flat at $\pm2\sqrt{b^2+(a-c)^2}$. To reproduce, run
-\texttt{python PSG/nematic\_psg.py} from \texttt{Code/}; it writes \texttt{PSG/results.json} and
-\texttt{PSG/nematic\_psg\_output.txt}.
+\texttt{python PSG/nematic\_psg.py} from \texttt{Code/} (add \texttt{pairings} for parts A, E and F only); it writes
+\texttt{PSG/results.json}.
+
+$r$ of Eq.~\eqref{eq:pairing} is \texttt{nn\_pairing} (\texttt{AddNNPairing}, signs \texttt{PI\_FLUX\_NN\_PAIRING\_SIGNS}; a Gutzwiller
+input column, \texttt{\_dnn\_<r>} in the directory name). It belongs to the model type \texttt{Z2piB} (No.~18), on the non-helical YC
+cylinder at flux $0$ or $\pi$, and combines with \texttt{circ\_hopping} ($b$) and \texttt{nnn\_pairing}. The two nematic NNN
+amplitudes of No.~18 that are not in the code are the hopping $c$ together with its pairings (\texttt{nnn\_hopping} is not accepted
+with them) and separate amplitudes for the NNN pair and $\etwo-2\eone$ pairings. A pairing excludes the factorized Gutzwiller route.
+\texttt{test\_pi\_flux\_nn\_pairing.py} tests it. The pairing of No.~10, Eq.~\eqref{eq:ten}, is not in the pipeline.
 
 \end{document}

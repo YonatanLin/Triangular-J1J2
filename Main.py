@@ -62,10 +62,12 @@ meetings_dir = "C:/Users/yonli/Desktop/Thesis/Triangular J1J2/Meetings/"
 model_type_dirac = "Dirac"
 model_type_Z2 = "Z2"
 # the gapless Z2{pi}B ansatz of Iqbal et al., PRB 93, 144411 (Fig. 6d; No. 18 of Lu, PRB 93, 165113): the Dirac pi flux
-# hoppings with the NNN singlet pairing nnn_pairing (Delta^NNN, Gutzwiller.MonopoleCondensatePiFluxModel.AddNNNPairing)
+# hoppings with the NNN singlet pairing nnn_pairing (Delta^NNN, Gutzwiller.MonopoleCondensatePiFluxModel.AddNNNPairing),
+# and its nematic descendant with the NN pairing nn_pairing (AddNNPairing)
 model_type_Z2_pi_B = "Z2piB"
 # the gapped Z2{pi}A ansatz of Iqbal et al. (No. 20 of Lu): the Dirac pi flux hoppings with the uniform on-site singlet
-# pairing onsite_pairing (zeta, Gutzwiller.MonopoleCondensatePiFluxModel.AddOnsitePairing), the singlet Dirac mass
+# pairing onsite_pairing (zeta, Gutzwiller.MonopoleCondensatePiFluxModel.AddOnsitePairing), the singlet Dirac mass,
+# and its nematic descendant with circ_hopping and nnn_hopping
 model_type_Z2_pi_A = "Z2piA"
 
 # the nematic axis of the Z2{0}A ansatz (Gutzwiller.GetZ2CouplingDictFromStrengths): the NN bond direction with the
@@ -284,15 +286,17 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
                           z2_bond_sign=None, virtual_parity=None, helical=False, remove_sites=None, nnn_hopping=0.0,
                           circ_hopping=1.0, gutz_method=None, sector_chi_max=None, iMPS_Lx_factor=None,
                           fact_max_sweeps=None, z2_nematic_bond=None, nnn_pairing=0.0, onsite_pairing=0.0,
-                          fact_guess_Lx=None, fact_guess_sector_chi=None, fact_guess_chi=None):
+                          fact_guess_Lx=None, fact_guess_sector_chi=None, fact_guess_chi=None, nn_pairing=0.0):
     # helical: the helical YC cylinder, YCLy-1 in the notation of He et al., PRX 7, 031020 (2017)
     # z2_nematic_bond: nematic axis of the Z2 ansatz (Z2_NEMATIC_BONDS), _nem_<bond> after _bondsign when not the
     #                  default; None: not a Z2 run (or the default)
     # nnn_pairing: NNN pairing (Delta^NNN) of the Z2{pi}B ansatz, _dnnn_<nnn_pairing> after _nem_ for every Z2{pi}B run
     #              (also 0, the Dirac state in the Z2{pi}B route); must be 0 for the other ansatze
+    # nn_pairing: NN pairing of the nematic Z2{pi}B ansatz, _dnn_<nn_pairing> after _dnnn_ when nonzero; must be 0 for the
+    #             other ansatze
     # onsite_pairing: on-site pairing (zeta) of the Z2{pi}A ansatz, _zeta_<onsite_pairing> after _nem_ for every Z2{pi}A
     #                 run (also 0, the Dirac state in the Z2{pi}A route); must be 0 for the other ansatze
-    # nnn_hopping: NNN hopping of the Dirac pi flux ansatz, _tnnn_<nnn_hopping> at the end when nonzero
+    # nnn_hopping: NNN hopping of the Dirac pi flux and Z2{pi}A ansatze, _tnnn_<nnn_hopping> at the end when nonzero
     # circ_hopping: hopping around the YC cylinder relative to the other NN bonds, _tcirc_<circ_hopping> at the end
     #               when not 1
     # gutz_method, sector_chi_max: _fact_chi0_<sector chi> at the very end for the factorized projection
@@ -328,14 +332,18 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
         assert model_type == model_type_Z2, "z2_nematic_bond is for the Z2 ansatz"
         case_name += f"_nem_{z2_nematic_bond}"
     nnn_pairing = 0.0 if nnn_pairing is None else float(nnn_pairing)
+    nn_pairing = 0.0 if nn_pairing is None else float(nn_pairing)
     if model_type == model_type_Z2_pi_B:
         # validated before any job is sent (the model checks the same): Gutzwiller.MonopoleCondensatePiFluxModel
         assert geometry == "YC", "the Z2{pi}B ansatz is implemented for the (non helical) YC cylinder"
         assert float(flux) in (0.0, 1.0), "a Z2 ansatz only allows the fluxes 0 and pi (flux = 0 or 1)"
         assert int(monopole_Q) == 0, "the Z2{pi}B ansatz allows no monopole flux"
         case_name += f"_dnnn_{nnn_pairing}"
+        if nn_pairing != 0.0:
+            case_name += f"_dnn_{nn_pairing}"
     else:
         assert nnn_pairing == 0.0, "nnn_pairing is for the Z2{pi}B ansatz"
+        assert nn_pairing == 0.0, "nn_pairing is for the (nematic) Z2{pi}B ansatz"
     onsite_pairing = 0.0 if onsite_pairing is None else float(onsite_pairing)
     if model_type == model_type_Z2_pi_A:
         # validated before any job is sent (the model checks the same): Gutzwiller.MonopoleCondensatePiFluxModel
@@ -347,8 +355,8 @@ def GutzwillerCaseDirName(main_results_dir, Lx, Ly, chi_max, flux, geometry, bc_
         assert onsite_pairing == 0.0, "onsite_pairing is for the Z2{pi}A ansatz"
     if nnn_hopping is not None and float(nnn_hopping) != 0.0:
         # validated before any job is sent (the spec and the model check the same): Gutzwiller.TriangularGutzwillerSpec
-        assert model_type == model_type_dirac, \
-            "the NNN hopping is for the U(1) Dirac pi flux ansatz (model_type_dirac), not a pairing ansatz"
+        assert model_type in (model_type_dirac, model_type_Z2_pi_A), \
+            "the NNN hopping is for the U(1) Dirac pi flux and Z2{pi}A ansatze"
         assert geometry == "YC", "the NNN hopping is implemented for the (non helical) YC cylinder"
         assert int(monopole_Q) == 0, "the NNN hopping is not implemented with a monopole flux"
         case_name += f"_tnnn_{float(nnn_hopping)}"

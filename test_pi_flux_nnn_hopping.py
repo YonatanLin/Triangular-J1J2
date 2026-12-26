@@ -5,8 +5,8 @@
     - that pattern is the only real NNN hopping that keeps T1, T2, the YC mirror and inversion projectively (with
       the gauge of the NN hoppings), and no NNN hopping keeps C6; the model with it keeps the nematic group, not C6;
     - flux pi through the cylinder flips the bonds crossing the y boundary, NNN ones included;
-    - it is accepted only for the U(1) ansatz: refused with the pairings, for the pairing model types, on the
-      helical / XC cylinders and with a monopole flux;
+    - it is accepted only for the U(1) ansatz and Z2{pi}A (test_pi_flux_onsite_pairing.py): refused with the NN and NNN
+      pairings, for the other pairing model types, on the helical / XC cylinders and with a monopole flux;
     - the mean field state stays U(1) (no up spinon - down hole correlations), changes with nnn_hopping, and goes
       through the cluster input, the dir name and the factorized projection.
 """
@@ -79,24 +79,25 @@ def test_flux_pi_flips_the_crossing_bonds():
     assert np.allclose(Hs[1][crossing], -Hs[0][crossing]) and np.allclose(Hs[1][~crossing], Hs[0][~crossing])
 
 
-def test_only_the_u1_ansatz_accepts_it():
-    for model_type in (model_type_Z2, model_type_Z2_pi_A, model_type_Z2_pi_B):
+def test_only_the_u1_and_z2_pi_a_ansatze_accept_it():
+    for model_type in (model_type_Z2, model_type_Z2_pi_B):
         with pytest.raises(AssertionError, match="U\\(1\\) Dirac"):
             TriangularGutzwillerSpec("YC", model_type, nnn_hopping=0.1)
     with pytest.raises(AssertionError, match="non helical\\) YC"):
         TriangularGutzwillerSpec("YC", model_type_dirac, helical=True, nnn_hopping=0.1)
     with pytest.raises(AssertionError, match="non helical\\) YC"):
         TriangularGutzwillerSpec("XC", model_type_dirac, nnn_hopping=0.1)
-    # the model itself: not with a pairing, not with a monopole flux
+    # the model itself: not with a NN or NNN pairing, not with a monopole flux
     lat = TriangularGutzwillerSpec("YC", model_type_dirac).fermion_lattice(FermionSite("N"), 4, 4, True, "finite")
     base = {"init_H_MPO": False, "flux": 0.0, "particle_hole": True, "lattice": lat, "nnn_hopping": 0.1}
-    for extra in ({"monopole_Q": 0, "onsite_pairing": 0.2}, {"monopole_Q": 0, "nnn_pairing": 0.2}):
+    for extra in ({"monopole_Q": 0, "nn_pairing": 0.2}, {"monopole_Q": 0, "nnn_pairing": 0.2}):
         with pytest.raises(AssertionError, match="without pairing"):
             MonopoleCondensatePiFluxModel(dict(base, **extra))
     with pytest.raises(AssertionError, match="monopole"):
         MonopoleCondensatePiFluxModel(dict(base, monopole_Q=1))
     # zero is fine everywhere
-    TriangularGutzwillerSpec("YC", model_type_Z2_pi_A, nnn_hopping=0.0)
+    TriangularGutzwillerSpec("YC", model_type_Z2_pi_B, nnn_hopping=0.0)
+    TriangularGutzwillerSpec("YC", model_type_Z2_pi_A, nnn_hopping=0.1)
 
 
 def test_dir_name_and_its_checks():
@@ -105,7 +106,7 @@ def test_dir_name_and_its_checks():
     assert GutzwillerCaseDirName(*args, model_type_dirac, 0, 0, nnn_hopping=0.25, circ_hopping=0.8) == \
         "r/Dirac_finite_Lx_4_Ly_6_chi_100_flux_1.0_YC_tnnn_0.25_tcirc_0.8/"
     with pytest.raises(AssertionError, match="U\\(1\\) Dirac"):
-        GutzwillerCaseDirName(*args, model_type_Z2_pi_A, 0, 0, nnn_hopping=0.25)
+        GutzwillerCaseDirName(*args, model_type_Z2_pi_B, 0, 0, nnn_hopping=0.25)
     with pytest.raises(AssertionError, match="non helical\\) YC"):
         GutzwillerCaseDirName(*args, model_type_dirac, 0, 0, nnn_hopping=0.25, helical=True)
     with pytest.raises(AssertionError, match="monopole"):
@@ -158,3 +159,24 @@ def test_factorized_projection_runs(tmp_path, monkeypatch):
         assert (run_dir / "psi_gutzwiller.pkl").exists()
         corr[c] = np.loadtxt(run_dir / "spin_corr_x.csv", ndmin=2)
     assert corr[0.0].shape == corr[0.3].shape and np.max(np.abs(corr[0.3] - corr[0.0])) > 1e-3
+
+
+@pytest.mark.parametrize("flux", [0, 1])
+@pytest.mark.parametrize("c", [0.0, 0.2, -0.3])
+def test_noninteracting_band_is_the_model_spectrum(c, flux):
+    """ Noninteracting.PiFluxSquaredEnergy (the plotted band) at the momenta of a periodic Lx x Ly torus with flux
+        through the cylinder is the up spinon spectrum of the model """
+    from Noninteracting import PiFluxSquaredEnergy, PiFluxBandStructure
+    Lx, Ly = 8, 6
+    spec = TriangularGutzwillerSpec("YC", model_type_dirac, nnn_hopping=c)
+    lat = spec.fermion_lattice(FermionSite("N"), Lx, Ly, True, "finite", bc=("periodic", "periodic"))
+    H = CreateHamiltonianMatrixFromCouplingsList(
+        spec.mean_field_model(dict(spec.mean_field_params(flux, 0, True), lattice=lat)), lat.N_sites,
+        dtype=np.complex128)
+    # k.a1 = 2 pi m / Lx in the magnetic zone (2 column cell), k.a2 = (2 pi n + pi flux) / Ly
+    k1, k2 = np.meshgrid(2 * np.pi * np.arange(Lx // 2) / Lx, np.pi * (2 * np.arange(Ly) + flux) / Ly)
+    E = np.sqrt(PiFluxSquaredEnergy(k1, (2 * k2 - k1) / np.sqrt(3), c)).ravel()
+    assert np.allclose(np.linalg.eigvalsh(H[0::2, 0::2]), np.sort(np.concatenate([-E, E])), rtol=0, atol=1e-11)
+    if c != 0:
+        with pytest.raises(AssertionError, match="non shifted"):
+            PiFluxBandStructure(Ly=6, plot=False, geometry="XC", nnn_hopping=c)

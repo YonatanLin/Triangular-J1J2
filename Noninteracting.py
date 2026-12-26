@@ -49,15 +49,19 @@ def plot_bz1(ax, b1, b2, label='BZ1', **plot_kwargs):
         return verts
 
 
-def PiFluxSquaredEnergy(kx, ky):
-    a1 = np.array([1. / 2., sqrt(3) / 2.0])
-    a2 = np.array([3. / 2., -sqrt(3) / 2.0])
-    k1 = kx * a1[0] + ky * a1[1]
-    k2 = kx * a2[0] + ky * a2[1]
-    k3 = k1 + k2
-    E_sq = 4 * cos(k1) ** 2 + (1 + cos(k3) + cos(k2) - cos(k1)) ** 2 + (
-            sin(k3) + sin(k2) - sin(k1)) ** 2
-    return E_sq
+def PiFluxSquaredEnergy(kx, ky, nnn_hopping=0.0):
+    """
+        E(k)^2 of the two bands +-E(k) of the Dirac pi flux ansatz, with the nematic NNN hopping nnn_hopping of
+        Gutzwiller.MonopoleCondensatePiFluxModel.AddNNNHopping (relative to the NN hoppings, on the YC bonds e1 + e2 and
+        2 e2 - e1): E = |d|, H(k) = d.tau in the space of the column parity, k1 = k.e1, k2 = k.e2. The Dirac nodes
+        k1 = pi/2, k2 = +-pi/2 do not move with nnn_hopping.
+    """
+    k1 = kx
+    k2 = kx / 2 + ky * sqrt(3) / 2
+    d_x = 2 * (cos(k1) - nnn_hopping * cos(2 * k2 - k1))
+    d_y = -2 * (sin(k2 - k1) + nnn_hopping * sin(k1 + k2))
+    d_z = -2 * cos(k2)
+    return d_x ** 2 + d_y ** 2 + d_z ** 2
 
 def InFirstBZ(k, b1, b2, tol=1e-6, half_open=False):
     """
@@ -286,7 +290,7 @@ def CylinderBandStructure(occupied_energies, C, tet, b1, b2, title, file_name, p
     return E_per_mode if np.ndim(tet) > 0 else E_per_mode[0]
 
 
-def PiFluxBandStructure(Ly=4, plot=True, tet=0., geometry="YC", shift=0, **plot_options):
+def PiFluxBandStructure(Ly=4, plot=True, tet=0., geometry="YC", shift=0, nnn_hopping=0.0, **plot_options):
     """
         Lower band of the pi-flux model on an infinite cylinder, returns the energy per occupied mode (one per magnetic
         unit cell). tet is the flux through the cylinder in units of pi (tet=1.0 is flux=1.0 in Gutzwiller.py), or a
@@ -297,12 +301,18 @@ def PiFluxBandStructure(Ly=4, plot=True, tet=0., geometry="YC", shift=0, **plot_
         tenpy's bc_shift), shift = -1 is the helical cylinder YC{Ly}-1 of Gutzwiller.py (helical=True). The allowed
         momenta are k.C = pi tet + 2 pi m for an even shift and k.C = pi tet - pi Ly / 2 + pi m for an odd shift (see
         TriangularPiFluxCutQuantization).
+        nnn_hopping: the nematic NNN hopping of Gutzwiller.py (AddNNNHopping, the input of the same name), as there for
+        the YC cylinder without a shift only; _tnnn_<nnn_hopping> in the file name when nonzero.
         plot_options: passed on to CylinderBandStructure (e.g. view_margin, cut_edge_color, cut_edge_width,
         background_alpha).
     """
     assert shift == round(shift), "the shift must be an integer"
     shift = int(shift)
     assert shift == 0 or geometry == "YC", "the shifted cylinder is implemented for YC only"
+    nnn_hopping = float(nnn_hopping)
+    assert nnn_hopping == 0.0 or (geometry == "YC" and shift == 0), \
+        "the NNN hopping is implemented for the (non shifted) YC cylinder"
+    nnn_tag = "" if nnn_hopping == 0.0 else f"_tnnn_{nnn_hopping}"
     if geometry == "XC":
         assert Ly % 2 == 0, "XC cylinder needs an even number of rows"
     cut_spacing, cut_offset = 2 * pi, 0.0
@@ -322,16 +332,20 @@ def PiFluxBandStructure(Ly=4, plot=True, tet=0., geometry="YC", shift=0, **plot_
         C = Ly * np.array([0.0, sqrt(3) / 2]) # half the XC circumference vector per row
         name = f"{geometry}{Ly}"
 
-    E_per_mode = CylinderBandStructure(lambda kx, ky: (-1) * sqrt(PiFluxSquaredEnergy(kx, ky))[..., None], C, tet,
+    E_per_mode = CylinderBandStructure(lambda kx, ky: (-1) * sqrt(PiFluxSquaredEnergy(kx, ky, nnn_hopping))[..., None],
+                                       C, tet,
                                        k1_bz, k2_bz, name,
                                        f"noninteracting_band_structure_{name if shift != 0 else geometry}_Ly_{Ly}"
-                                       f"_flux_{FluxFileTag(tet)}.pdf", plot=plot, cut_spacing=cut_spacing, cut_offset=cut_offset,
-                                       lattice_b=triangular_b, lattice_name="triangular", **plot_options)
+                                       f"_flux_{FluxFileTag(tet)}{nnn_tag}.pdf", plot=plot, cut_spacing=cut_spacing,
+                                       cut_offset=cut_offset, lattice_b=triangular_b, lattice_name="triangular",
+                                       **plot_options)
 
     if plot:
         Kx, Ky = np.meshgrid(np.linspace(-2 * pi, 2 * pi, 1000), np.linspace(-2 * pi, 2 * pi, 1000))
-        E_sq = PiFluxSquaredEnergy(Kx, Ky)
+        E_sq = PiFluxSquaredEnergy(Kx, Ky, nnn_hopping)
         E_sq_theory = 2 * (3 + cos(2*Kx) - cos(Kx - sqrt(3)*Ky) + cos(Kx + sqrt(3)*Ky))
+        E_sq_theory += 4 * nnn_hopping * (cos(2*Kx) - cos(Kx - sqrt(3)*Ky) - 2 * cos(Kx + sqrt(3)*Ky))
+        E_sq_theory += 2 * nnn_hopping ** 2 * (2 + cos(2*sqrt(3)*Ky) - cos(3*Kx + sqrt(3)*Ky))
         print("diff from theory: ", np.max(np.abs(E_sq - E_sq_theory)))
         print("E_sq minimum: ", np.min(E_sq))
     return E_per_mode

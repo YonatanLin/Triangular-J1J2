@@ -30,6 +30,41 @@ def FindPsi(results_dir, psi_fname=None):
     return None
 
 
+def RunDir(path):
+    """The results directory of path: a results directory, its pklFiles_ sibling, or its MPS file in either."""
+    path = Path(path).expanduser()
+    if not path.exists():
+        raise FileNotFoundError(f"no such file or directory: {path}")
+    run_dir = path if path.is_dir() else path.parent
+    if run_dir.name.startswith("pklFiles_"):
+        run_dir = run_dir.parent / run_dir.name[len("pklFiles_"):]
+    psi_path = FindPsi(run_dir)
+    if psi_path is None:
+        raise FileNotFoundError(f"no MPS in {run_dir}")
+    if not path.is_dir() and not path.samefile(psi_path):
+        raise ValueError(f"{path} is not the MPS of {run_dir}, {psi_path}")
+    return run_dir.resolve()
+
+
+def ReadRunList(list_file):
+    """The results directories (RunDir) of the paths in the text file list_file, one per line; empty lines and those
+    that start with # are skipped. Relative paths are from the current directory, as in a command line."""
+    with open(Path(list_file).expanduser(), encoding="utf-8-sig") as f:
+        lines = [line.strip() for line in f]
+    run_dirs, errors = [], []
+    for i, line in enumerate(lines, start=1):
+        if line and not line.startswith("#"):
+            try:
+                run_dirs.append(RunDir(line))
+            except (FileNotFoundError, ValueError) as e:
+                errors.append(f"line {i}: {e}")
+    if errors:
+        raise ValueError("\n".join([f"{list_file}:"] + errors))
+    if not run_dirs:
+        raise ValueError(f"no paths in {list_file}")
+    return run_dirs
+
+
 def LoadPath(path, missing_message="no such pickle"):
     """The pickle at path, found by FindPkl / FindPsi (asserts it was found)."""
     assert path is not None, missing_message

@@ -16,13 +16,14 @@ JIANG_ANALYSIS = "jiang_analysis"
 JIANG_ANALYSIS_SHORT = "jiang_analysis_short"  # jiang_analysis without the costly correlation row (and sign structure factor)
 KAGOME_GUTZWILLER_ENERGY = "kagome_gutzwiller_energy"
 TRIANGULAR_GUTZWILLER_ENERGY = "triangular_gutzwiller_energy"
+TRANSFER_MATRIX_SPECTRUM = "transfer_matrix_spectrum"  # of an iMPS, the input of CorrelationLengthExtrapolation
 SITE_ENERGIES = "site_energies"  # of the DMRG ground states (the Gutzwiller states: the *_gutzwiller_energy types)
 VIRTUAL_PARITY_DIR_NAMES = "virtual_parity_dir_names"  # results_dir is the parent dir of the cases
 DEFAULT_TAGS_DIR_NAMES = "default_tags_dir_names"  # results_dir is the parent dir of the cases
 SUPPORTED_POST_PROCESS_TYPES = {ENTANGLEMENT_ENTROPY, SPECIAL_POINTS_STRUCTURE_FACTOR, MAGZ,
                                 SPIN_COMPONENTS_STRUCTURE_FACTOR, DIMER_CORRELATIONS, JIANG_ANALYSIS,
                                 JIANG_ANALYSIS_SHORT, KAGOME_GUTZWILLER_ENERGY, TRIANGULAR_GUTZWILLER_ENERGY, SITE_ENERGIES,
-                                VIRTUAL_PARITY_DIR_NAMES, DEFAULT_TAGS_DIR_NAMES}
+                                TRANSFER_MATRIX_SPECTRUM, VIRTUAL_PARITY_DIR_NAMES, DEFAULT_TAGS_DIR_NAMES}
 # spin_correlations_Lx_<Lx>: the correlation output of the DMRG / Gutzwiller run (Main.J1J2CorrelationsOutput) of an
 # iMPS on a window of Lx columns, in the subdir spin_correlations_Lx_<Lx> of the case dir (CalculateSpinCorrelationsLx)
 SPIN_CORRELATIONS_LX = "spin_correlations_Lx"
@@ -50,6 +51,20 @@ DMRG_SITE_ENERGIES_FILE = "site_energies.txt"
 DMRG_BULK_ENERGY_FILE = "bulk_energy.txt"
 # not DMRG_BULK_ENERGY_FILE: in the parent dir, it would be collected as a case
 DMRG_BULK_ENERGY_COLLECTED_FILE = "bulk_energy_collected.txt"
+# the transfer_matrix_spectrum post-process of an iMPS: a row per eigenvalue (TransferMatrixSpectrum)
+TRANSFER_MATRIX_FILE = "transfer_matrix_spectrum.csv"
+TRANSFER_MATRIX_COLLECTED_FILE = "transfer_matrix_spectrum_collected.csv"
+TRANSFER_MATRIX_COLUMNS = ("chi", "S", "E", "two_Sz", "j", "abs_lambda", "phase", "inverse_xi", "ring_K", "ring_K_quality")
+_TM_CHI, _TM_S, _TM_E, _TM_TWO_SZ, _, _, _TM_PHASE, _TM_EPS, _TM_K, _ = range(len(TRANSFER_MATRIX_COLUMNS))
+TRANSFER_MATRIX_TWO_SZ = (0, 2)  # 2 Sz = 0: all multiplets (singlets, triplets...), 2 Sz = 2: without the singlets
+TRANSFER_MATRIX_N_EIGS = 12  # per sector
+TRANSFER_MATRIX_MIN_RING_OVERLAP = 0.9  # of |<psi|T_y|psi>| per unit cell, for the ring momenta
+# eps_1 ... eps_(n-1) are near degenerate if eps_n - eps_1 is less than this fraction of eps_(n+1) - eps_1
+TRANSFER_MATRIX_DEGENERACY_RATIO = 0.15
+# CorrelationLengthExtrapolation: a row per sector, momentum and n; eps_inf_*_95 is the half width of the 95% confidence
+# interval, b the exponent of the power law fit
+CORRELATION_LENGTH_COLUMNS = ("two_Sz", "phase", "ring_K", "n", "n_points", "xi_largest_chi", "eps_inf_linear",
+                              "eps_inf_linear_95", "eps_inf_power", "eps_inf_power_95", "b")
 # the J2 values of the Kagome / triangular Gutzwiller energies, as the parameter file of the overlaps runs
 J2_FILE = "J2.txt"
 # the triangular Gutzwiller case dir names (Main.GutzwillerCaseDirName): bc_MPS, Ly, geometry, helical Ly (YC<Ly>-1).
@@ -486,6 +501,342 @@ def CalculateSpinCorrelationsLx(results_dir, Lx, psi_filename=None):
     plt.close("all")
 
 
+# ----------------------------------------------------------------------
+# Correlation length of an iMPS: transfer matrix spectrum of each run, extrapolation over the bond dimensions
+# ----------------------------------------------------------------------
+def _RingTranslationMatrix(psi, sites_per_ring):
+    """
+    The translation by one site around the ring in the virtual space of the bond between rings, for a right canonical iMPS
+    whose rings are sites_per_ring consecutive sites: the dominant right eigenvector W (legs vL, vL*) of the mixed transfer
+    matrix of T_y|psi> and |psi>, W W^dagger = 1 for a translation invariant state. T_y moves the content of site y to
+    y + 1. Returns W and |mu|, the overlap |<psi|T_y|psi>| per unit cell: 1 for a translation invariant state.
+    """
+    from tenpy.linalg.sparse import FlatLinearOperator
+    from TyEffective import _Cell, _random_env, right_cell
+
+    Bs = [psi.get_B(i, form="B") for i in range(psi.L)]
+    cell = _Cell(psi.L, sites_per_ring)
+    labels = ["vL*", "vL"]
+    operator, guess = FlatLinearOperator.from_guess_with_pipe(
+        lambda E: right_cell(E, Bs, Bs, cell).itranspose(labels), _random_env(Bs[0].get_leg("vL"), labels), labels)
+    mu, W = operator.eigenvectors(num_ev=1, v0=guess, which="LM")
+    W = W[0].split_legs().transpose(["vL", "vL*"])
+    return W / W.scale_axis(psi.get_SL(0), "vL").norm(), abs(mu[0])  # W W^dagger = 1 in the Schmidt weighted mean
+
+
+def _RingMomenta(eigs, vecs, W, S, cluster_tol):
+    """
+    The ring momentum K of the eigenvectors vecs (legs vL, vL*) of the transfer matrix, whose correlations go as
+    exp(i K y) with the distance y around the ring, and its quality: 1 for an eigenvector of the ring translation
+    v -> W v W^dagger. Eigenvectors with eigenvalues closer than cluster_tol (e.g. momenta K and -K) can come out mixed:
+    the translation is diagonalized in their span, and the momenta are assigned in the order of the |eigenvalue|.
+    The overlaps are weighted by the Schmidt values S of the bond on both legs: a truncated state breaks the translation
+    mostly in its smallest Schmidt states, which would dominate the unweighted overlaps.
+    """
+    import tenpy.linalg.np_conserved as npc
+
+    K, quality = np.zeros(len(eigs)), np.zeros(len(eigs))
+    W_conj = W.conj()  # legs vL*, vL
+    start = 0
+    while start < len(eigs):
+        stop = start + 1
+        while stop < len(eigs) and np.min(np.abs(eigs[start:stop] - eigs[stop])) < cluster_tol:
+            stop += 1
+        cluster = vecs[start:stop]
+        translated = [npc.tensordot(npc.tensordot(W, v, axes=["vL*", "vL"]), W_conj, axes=["vL*", "vL"])
+                      for v in cluster]
+        cluster, translated = [[v.scale_axis(S, "vL").iscale_axis(S, "vL*") for v in vs] for vs in (cluster, translated)]
+        gram = np.array([[npc.inner(u, v, axes="range", do_conj=True) for v in cluster] for u in cluster])
+        overlaps = np.array([[npc.inner(u, v, axes="range", do_conj=True) for v in translated] for u in cluster])
+        phases, C = np.linalg.eig(np.linalg.lstsq(gram, overlaps, rcond=None)[0])
+        eigs_rotated = np.diag(np.linalg.lstsq(C, eigs[start:stop, None] * C, rcond=None)[0])
+        order = np.argsort(-np.abs(eigs_rotated), kind="stable")
+        K[start:stop] = -np.angle(phases[order])
+        quality[start:stop] = np.abs(phases[order])
+        start = stop
+    return K, quality
+
+
+def TransferMatrixSpectrum(psi, n_columns, sites_per_ring=None, two_Sz=TRANSFER_MATRIX_TWO_SZ,
+                           n_eigs=TRANSFER_MATRIX_N_EIGS):
+    """
+    The largest eigenvalues lambda_j of the transfer matrix of the iMPS psi, whose unit cell has n_columns columns (sites
+    of a chain), in the sectors two_Sz (2 Sz of the operator) without the trivial 1 of sector 0: the correlations of
+    the operators of the sector are sums of lambda_j^(R / n_columns), R in columns. An array of rows
+        two_Sz, j, |lambda_j|, phase, inverse correlation length, ring momentum, its quality
+    phase = arg(lambda_j), the momentum along the cylinder times n_columns (mod 2 pi); inverse correlation length
+    eps_j = -ln|lambda_j| / n_columns; the ring momentum and its quality of _RingMomenta, nan without sites_per_ring or if
+    psi is not translation invariant around the ring. two_Sz is ignored (nan) if psi doesn't conserve Sz.
+    """
+    from tenpy.networks.mps import TransferMatrix
+
+    assert psi.bc == "infinite", "the transfer matrix spectrum is that of an iMPS"
+    if list(psi.chinfo.names) != ["2*Sz"]:
+        assert psi.chinfo.qnumber == 0, f"the transfer matrix sectors are for 2*Sz, not {psi.chinfo.names}"
+        two_Sz = (np.nan,)
+    W = None
+    if sites_per_ring is not None and sites_per_ring > 1:
+        W, overlap = _RingTranslationMatrix(psi, sites_per_ring)
+        print(f"|<psi|T_y|psi>| per unit cell: {overlap}")
+        if overlap < TRANSFER_MATRIX_MIN_RING_OVERLAP:
+            print("WARNING: the state is not translation invariant around the ring, no ring momenta")
+            W = None
+
+    rows = []
+    for sector in two_Sz:
+        T = TransferMatrix(psi, psi, charge_sector=0 if np.isnan(sector) else [int(sector)], form="B")
+        has_trivial = bool(np.isnan(sector) or sector == 0)
+        eigs, vecs = T.eigenvectors(min(n_eigs + has_trivial, T.flat_linop.shape[0]), which="LM")
+        order = np.argsort(-np.abs(eigs), kind="stable")
+        eigs, vecs = np.asarray(eigs, dtype=complex)[order], [vecs[i] for i in order]
+        if has_trivial:
+            if abs(eigs[0] - 1) > 1e-6:
+                print(f"WARNING: the largest transfer matrix eigenvalue is {eigs[0]}, not 1: psi is not normalized")
+            if len(eigs) > 1 and abs(eigs[1]) > 1 - 1e-10:
+                print(f"WARNING: a second transfer matrix eigenvalue of modulus {abs(eigs[1])}: psi is a cat state")
+            eigs, vecs = eigs[1:], vecs[1:]
+        keep = np.abs(eigs) > 1e-12  # zero up to rounding: no correlations
+        eigs, vecs = eigs[keep], [v for v, k in zip(vecs, keep) if k]
+        K = quality = np.full(len(eigs), np.nan)
+        if W is not None:
+            K, quality = _RingMomenta(eigs, [v.split_legs() for v in vecs], W, psi.get_SL(0),
+                                      cluster_tol=max(1e-8, np.sqrt(max(0.0, 1 - overlap ** 2))))
+        for j, eig in enumerate(eigs):
+            rows.append([sector, j + 1, abs(eig), np.angle(eig), -np.log(abs(eig)) / n_columns, K[j], quality[j]])
+    return np.array(rows).reshape(-1, 7)
+
+
+def CalculateTransferMatrixSpectrum(results_dir, psi_filename=None, n_eigs=TRANSFER_MATRIX_N_EIGS):
+    """
+    TransferMatrixSpectrum of the iMPS of the DMRG or Gutzwiller case dir results_dir, saved in
+    results_dir/transfer_matrix_spectrum.csv with the bond dimension and the entanglement entropy of the cut between
+    columns, and the energy, in the first columns (TRANSFER_MATRIX_COLUMNS): the input of CorrelationLengthExtrapolation.
+    The ring momenta are for the YC cylinder, not helical.
+    """
+    print(results_dir)
+    psi = LoadPsi(results_dir, psi_filename)
+    assert psi.bc == "infinite", f"the transfer matrix spectrum is that of an iMPS, {results_dir} has a finite MPS"
+    lat = _mps_lattice(psi, results_dir)
+    sites_per_ring = lat.N_sites_per_ring
+    # T_y of _RingTranslationMatrix: site y -> y + 1 of a periodic ring, in the MPS order
+    is_ring = (lat.dim == 2 and len(lat.unit_cell) == 1 and not lat.bc[1] and (lat.bc_shift is None or not np.any(lat.bc_shift))
+               and all(tuple(lat.mps2lat_idx(i)[:2]) == divmod(i, sites_per_ring) for i in range(lat.N_sites)))
+    spectrum = TransferMatrixSpectrum(psi, lat.N_sites // sites_per_ring, sites_per_ring if is_ring else None,
+                                      n_eigs=n_eigs)
+    state = [psi.chi[0], psi.entanglement_entropy(bonds=[0])[0], _load_last_energy(results_dir)]
+    table = np.column_stack([np.tile(state, (len(spectrum), 1)), spectrum])
+    np.savetxt(_result_file_path(results_dir, TRANSFER_MATRIX_FILE, assert_exist=False), table,
+               header=" ".join(TRANSFER_MATRIX_COLUMNS))
+    for sector in np.unique(spectrum[:, 0]):
+        rows = spectrum[np.isnan(spectrum[:, 0]) if np.isnan(sector) else spectrum[:, 0] == sector]
+        print(f"chi {state[0]}, 2 Sz = {sector}: correlation length {1 / rows[0, 4]} columns, "
+              f"inverse correlation lengths {rows[:, 4]}")
+    return table
+
+
+def FitInverseCorrelationLength(delta, eps):
+    """
+    Extrapolation of the inverse correlation length eps of iMPS of different bond dimensions to delta = 0, delta the
+    distance between transfer matrix eigenvalues, by Eq. (15) of Rams, Czarnik, Cincio, PRX 8, 041033 (2018):
+    eps = eps_inf + a delta^b, "linear" with b = 1 and "power" with a free b, started from the b in a grid with the
+    smallest residuals of the linear fit in delta^b. Returns {"linear": (eps_inf, its 95% confidence half width, a, b),
+    "power": ...}, nan with less than 3 / 4 points or if the fit fails.
+    """
+    import warnings
+    from scipy.optimize import OptimizeWarning, curve_fit
+    from scipy.stats import t as student_t
+
+    delta, eps = np.asarray(delta, dtype=float), np.asarray(eps, dtype=float)
+    result = {"linear": (np.nan,) * 4, "power": (np.nan,) * 4}
+    if len(delta) < 3:
+        return result
+    scale = np.max(delta)  # x of order 1, for the fit of b
+    x = delta / scale
+
+    def fit(model, jacobian, p0):  # exact derivatives: the step of the numerical ones vanishes at eps_inf = 0
+        if len(np.unique(x)) <= len(p0):
+            return None
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", OptimizeWarning)
+            warnings.simplefilter("ignore", RuntimeWarning)
+            try:
+                p, cov = curve_fit(model, x, eps, p0=p0, jac=jacobian, maxfev=20000, xtol=1e-12, ftol=1e-12)
+            except (RuntimeError, OptimizeWarning):
+                return None
+        return p, student_t.ppf(0.975, len(x) - len(p0)) * np.sqrt(cov[0, 0])
+
+    def linear_fit(b):
+        coeffs = np.linalg.lstsq(np.column_stack([np.ones_like(x), x ** b]), eps, rcond=None)[0]
+        return np.sum((coeffs[0] + coeffs[1] * x ** b - eps) ** 2), coeffs
+
+    linear = fit(lambda x, eps_inf, a: eps_inf + a * x, lambda x, eps_inf, a: np.column_stack([np.ones_like(x), x]),
+                 linear_fit(1.0)[1])
+    if linear is not None:
+        (eps_inf, a), half_width = linear
+        result["linear"] = (eps_inf, half_width, a / scale, 1.0)
+    grid = np.arange(0.3, 2.01, 0.05)
+    b0 = grid[np.argmin([linear_fit(b)[0] for b in grid])]
+    power = fit(lambda x, eps_inf, a, b: eps_inf + a * x ** b,
+                lambda x, eps_inf, a, b: np.column_stack([np.ones_like(x), x ** b, a * x ** b * np.log(x)]),
+                [*linear_fit(b0)[1], b0])
+    if power is not None and power[0][2] > 0:
+        (eps_inf, a, b), half_width = power
+        result["power"] = (eps_inf, half_width, a / scale ** b, b)
+    return result
+
+
+def _wrap_angle(angle):
+    return (np.asarray(angle) + np.pi) % (2 * np.pi) - np.pi
+
+
+def _same_momentum(rows, phase, K, tol):
+    """The rows of a transfer matrix table with the phase and ring momentum (ignored if nan) phase, K up to tol."""
+    same = np.abs(_wrap_angle(rows[:, _TM_PHASE] - phase)) < tol
+    if not np.isnan(K):
+        same &= np.abs(_wrap_angle(rows[:, _TM_K] - K)) < tol
+    return same
+
+
+def _FirstNonDegenerate(eps):
+    """
+    The smallest n >= 2 such that eps_n - eps_1 measures the spacing of the sorted inverse correlation lengths eps, not a
+    splitting of (near) degenerate ones (Eq. (13) of PRX 8, 041033): e.g. n = 3 for the 2 Sz = 0 sector of an SU(2) or
+    nearly SU(2) symmetric chain, whose two largest eigenvalues are near degenerate.
+    """
+    n = 2
+    while n < len(eps) and eps[n - 1] - eps[0] < TRANSFER_MATRIX_DEGENERACY_RATIO * (eps[n] - eps[0]):
+        n += 1
+    return n
+
+
+def CorrelationLengthExtrapolation(results_dirs, output_path, two_Sz=None, n_deltas=None, momentum_tol=0.3):
+    """
+    The correlation length in the limit of infinite bond dimension, from the transfer_matrix_spectrum post-process of runs
+    of the same state with different bond dimensions, results_dirs (a list, chosen by the user: runs that converged to
+    different states can't be fitted together). In every sector two_Sz (default all) and momentum (phase along the
+    cylinder, ring momentum), eps_1 is fitted against delta = eps_n - eps_1 (FitInverseCorrelationLength), n in n_deltas,
+    by default the first two n that are not of a near degeneracy at the largest bond dimension (_FirstNonDegenerate):
+        eps_inf > 0: the correlations of the sector decay with the length 1 / eps_inf. eps_inf = 0: gapless.
+    delta -> 0 in both cases, only eps_inf distinguishes them. The linear and power law fits, the n and the sectors should
+    agree: their spread is the uncertainty rather than the confidence interval of one fit, and an interval that includes 0
+    only says that eps_inf is below its upper end. The momenta are those of the run with the largest bond dimension, up
+    to momentum_tol; of a pair of opposite momenta (complex conjugate eigenvalues) one is kept. A run with less than n
+    eigenvalues of a momentum is left out of its fit (see n_eigs of CalculateTransferMatrixSpectrum).
+    Also fits S = (c/6) ln(xi) + const, xi the largest correlation length of each run: the central charge if gapless,
+    meaningless if S and xi saturate.
+    Saves output_path.csv (a row per fit, CORRELATION_LENGTH_COLUMNS) and output_path.png. Returns the rows as dicts, and c.
+    """
+    tables = [np.loadtxt(_result_file_path(d, TRANSFER_MATRIX_FILE), ndmin=2) for d in results_dirs]
+    order = np.argsort([table[0, _TM_CHI] for table in tables], kind="stable")
+    tables = [tables[i] for i in order]
+    xi_max = np.array([1 / np.min(table[:, _TM_EPS]) for table in tables])
+    S = np.array([table[0, _TM_S] for table in tables])
+    for i, table, xi in zip(order, tables, xi_max):
+        print(f"chi {table[0, _TM_CHI]:.0f}: E {table[0, _TM_E]}, S {table[0, _TM_S]}, xi {xi}  {results_dirs[i]}")
+
+    c = np.nan
+    if len(tables) > 1 and np.ptp(np.log(xi_max)) > 0:
+        c = 6 * np.polyfit(np.log(xi_max), S, 1)[0]
+    print(f"S = (c/6) ln(xi) + const: c = {c}, xi grows by a factor {xi_max[-1] / xi_max[0]}")
+
+    sectors = np.unique(tables[-1][:, _TM_TWO_SZ]) if two_Sz is None else two_Sz
+    results, fits = [], []
+    for sector in sectors:
+        in_sector = [t[np.isnan(t[:, _TM_TWO_SZ]) if np.isnan(sector) else t[:, _TM_TWO_SZ] == sector] for t in tables]
+        rows = in_sector[-1]
+        used = np.zeros(len(rows), dtype=bool)
+        for i in range(len(rows)):
+            if used[i]:
+                continue
+            phase, K = rows[i, _TM_PHASE], rows[i, _TM_K]
+            used |= _same_momentum(rows, phase, K, momentum_tol) | _same_momentum(rows, -phase, -K, momentum_tol)
+            eps = [np.sort(t[_same_momentum(t, phase, K, momentum_tol), _TM_EPS]) for t in in_sector]
+            n_first = _FirstNonDegenerate(eps[-1])
+            for n in (n_first, n_first + 1) if n_deltas is None else n_deltas:
+                points = np.array([[e[n - 1] - e[0], e[0]] for e in eps if len(e) >= n]).reshape(-1, 2)
+                if len(points) < 3:
+                    continue
+                fit = FitInverseCorrelationLength(points[:, 0], points[:, 1])
+                results.append(dict(zip(CORRELATION_LENGTH_COLUMNS, [
+                    sector, phase, K, n, len(points), 1 / points[-1, 1], *fit["linear"][:2], *fit["power"][:2],
+                    fit["power"][3]])))
+                fits.append((points, fit))
+    if not results:
+        raise ValueError("no sector and momentum with enough transfer matrix eigenvalues in at least 3 runs")
+
+    for r in results:
+        print(f"2 Sz = {r['two_Sz']}, phase {r['phase']:.3f}, ring K {r['ring_K']:.3f}, delta = eps_{r['n']} - eps_1 "
+              f"({r['n_points']} runs):")
+        for name in ("linear", "power"):
+            eps_inf, error = r[f"eps_inf_{name}"], r[f"eps_inf_{name}_95"]
+            if np.isnan(eps_inf):
+                conclusion = "no fit"
+            elif eps_inf - error > 0:
+                conclusion = f"nonzero, xi = {1 / eps_inf} ({1 / (eps_inf + error)} to {1 / (eps_inf - error)})"
+            elif eps_inf + error > 1 / r["xi_largest_chi"]:  # says less than the run with the largest bond dimension
+                conclusion = "undetermined, the error is too large"
+            elif eps_inf + error > 0:
+                conclusion = f"0 within the error, xi > {1 / (eps_inf + error)}"
+            else:
+                conclusion = "negative: this fit is not valid down to delta = 0"
+            print(f"    {name}: 1/xi = {eps_inf} +- {error}: {conclusion}")
+
+    output_path = str(output_path)
+    np.savetxt(output_path + ".csv", np.array([[r[name] for name in CORRELATION_LENGTH_COLUMNS] for r in results]),
+               header=" ".join(CORRELATION_LENGTH_COLUMNS))
+    _PlotCorrelationLengthExtrapolation(results, fits, xi_max, S, c, output_path + ".png")
+    return results, c
+
+
+def _PlotCorrelationLengthExtrapolation(results, fits, xi_max, S, c, path):
+    """The fits of the leading momentum of each sector (at most 3 sectors), a panel per sector, and S vs. ln(xi)."""
+    from matplotlib.figure import Figure  # not pyplot: no window backend is needed
+
+    colors, ink = ("#257de0", "#f47230", "#00b894"), "#191919"
+    leading = {}  # sector: its momentum with the largest correlation length
+    for r in results:
+        if r["xi_largest_chi"] > leading.setdefault(str(r["two_Sz"]), r)["xi_largest_chi"]:
+            leading[str(r["two_Sz"])] = r
+    leading = list(leading.values())[:3]
+    fig = Figure(figsize=(4.6 * (len(leading) + 1), 4))
+    axes = fig.subplots(1, len(leading) + 1, squeeze=False)
+    for ax, first in zip(axes[0], leading):
+        shown = [(r, *fit) for r, fit in zip(results, fits)
+                 if all(str(r[key]) == str(first[key]) for key in ("two_Sz", "phase", "ring_K"))]
+        for color, (r, points, fit) in zip(colors, shown):
+            x = np.linspace(0, 1.05 * np.max(points[:, 0]), 200)
+            ax.plot(points[:, 0], points[:, 1], "o", color=color, ms=7, mec="white", label=rf"$n = {r['n']}$")
+            for name, style in (("linear", "--"), ("power", "-")):
+                eps_inf, _, a, b = fit[name]
+                if not np.isnan(eps_inf):
+                    ax.plot(x, eps_inf + a * x ** b, style, color=color, lw=1.5)
+        ax.axhline(0, color="#666666", lw=0.8)
+        ax.set_xlim(left=0)
+        ax.set_xlabel(r"$\delta = \epsilon_n - \epsilon_1$")
+        ax.set_ylabel(r"$\epsilon_1 = 1/\xi$")
+        momentum = rf"phase ${first['phase'] / np.pi:.2f}\pi$"
+        if not np.isnan(first["ring_K"]):
+            momentum += rf", ring $K = {first['ring_K'] / np.pi:.2f}\pi$"
+        sector = "" if np.isnan(first["two_Sz"]) else rf"$2S_z = {first['two_Sz']:.0f}$, "
+        ax.set_title(sector + momentum, color=ink, fontsize=10)
+        ax.plot([], [], "--", color="#666666", lw=1.5, label="linear")
+        ax.plot([], [], "-", color="#666666", lw=1.5, label="power law")
+        ax.legend(frameon=False)
+    ax = axes[0, -1]
+    ax.plot(np.log(xi_max), S, "o", color=colors[0], ms=7, mec="white")
+    if not np.isnan(c):
+        const = np.mean(S - c / 6 * np.log(xi_max))
+        x = np.array([np.min(np.log(xi_max)), np.max(np.log(xi_max))])
+        ax.plot(x, c / 6 * x + const, "-", color=colors[0], lw=1.5)
+    ax.set_xlabel(r"$\ln\xi$")
+    ax.set_ylabel(r"$S$")
+    ax.set_title(rf"$S = (c/6)\,\ln\xi$ + const: $c = {c:.2f}$", color=ink, fontsize=10)
+    for ax in axes[0]:
+        ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(path, dpi=200, bbox_inches="tight")
+
+
 def CalculateSiteEnergies(results_dir, psi_filename="psi_gs.pkl"):
     """
     The energy of each site of the DMRG ground state of the J1J2 DMRG case dir results_dir w.r.t. its J1J2 model
@@ -721,6 +1072,7 @@ def CollectPostProcessResults(parent_dir, post_process_type, output_path=None):
                                         (dir_index J2 energy_per_site bulk_energy_per_site)
       site_energies:                    bulk_energy_collected.txt
                                         (dir_index J2 Delz energy_per_site bulk_energy_per_site)
+      transfer_matrix_spectrum:         transfer_matrix_spectrum_collected.csv  (dir_index, TRANSFER_MATRIX_COLUMNS)
     (bulk_energy_per_site is nan for the Gutzwiller cases post-processed before it was added)
     The case directories are listed, in dir_index order, in <output_path>.dirs.txt.
     """
@@ -734,6 +1086,8 @@ def CollectPostProcessResults(parent_dir, post_process_type, output_path=None):
         case_filename, default_output = TRIANGULAR_ENERGIES_FILE, TRIANGULAR_ENERGIES_COLLECTED_FILE
     elif post_process_type == SITE_ENERGIES:
         case_filename, default_output = DMRG_BULK_ENERGY_FILE, DMRG_BULK_ENERGY_COLLECTED_FILE
+    elif post_process_type == TRANSFER_MATRIX_SPECTRUM:
+        case_filename, default_output = TRANSFER_MATRIX_FILE, TRANSFER_MATRIX_COLLECTED_FILE
     elif post_process_type == SPECIAL_POINTS_STRUCTURE_FACTOR:
         case_filename, default_output = SPECIAL_POINTS_FILE, "special_points_structure_factor.txt"
     elif post_process_type == SPIN_COMPONENTS_STRUCTURE_FACTOR:
@@ -769,6 +1123,10 @@ def CollectPostProcessResults(parent_dir, post_process_type, output_path=None):
         if post_process_type == SITE_ENERGIES:
             rows.extend(np.concatenate([[ind_dir], row]) for row in data)
             header = "dir_index J2 Delz energy_per_site bulk_energy_per_site"
+            continue
+        if post_process_type == TRANSFER_MATRIX_SPECTRUM:
+            rows.extend(np.concatenate([[ind_dir], row]) for row in data)
+            header = " ".join(("dir_index",) + TRANSFER_MATRIX_COLUMNS)
             continue
         names = _header_point_names(case_path)
         for ind_point in range(data.shape[0]):
@@ -807,6 +1165,8 @@ def PostProcessResults(results_dir, post_process_type):
         CalculateTriangularGutzwillerEnergy(results_dir)
     elif post_process_type == SITE_ENERGIES:
         CalculateSiteEnergies(results_dir)
+    elif post_process_type == TRANSFER_MATRIX_SPECTRUM:
+        CalculateTransferMatrixSpectrum(results_dir)
     elif post_process_type == VIRTUAL_PARITY_DIR_NAMES:
         AddVirtualParityToDirNames(results_dir)
     elif post_process_type == DEFAULT_TAGS_DIR_NAMES:

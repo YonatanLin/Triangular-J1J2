@@ -30,6 +30,12 @@ CASES = {
     "temfpy_infinite_Z2piA": dict(INFINITE, model_type="Z2piA", onsite_pairing=0.3, virtual_parity=1),
     "temfpy_infinite_nematic_Z2piA": dict(INFINITE, model_type="Z2piA", onsite_pairing=0.3, circ_hopping=0.85,
                                           nnn_hopping=-0.1, virtual_parity=0),
+    "temfpy_finite_CSL": dict(FINITE, model_type="CSL", csl_theta=0.2),
+    "temfpy_infinite_CSL": dict(INFINITE, model_type="CSL", csl_theta=0.2, virtual_parity=1),
+    "factorized_finite_CSL": dict(FINITE, gutz_method="factorized", model_type="CSL", csl_theta=0.2),
+    # flux 0 on YC4: the edge modes cross zero energy
+    "factorized_infinite_CSL": dict(INFINITE, gutz_method="factorized", model_type="CSL", csl_theta=0.2, virtual_parity=1,
+                                    fact_max_sweeps=4),
     "temfpy_infinite_vpar0": dict(INFINITE, virtual_parity=0),
     "temfpy_infinite_vpar1": dict(INFINITE, virtual_parity=1),
     "factorized_finite": dict(FINITE, gutz_method="factorized"),

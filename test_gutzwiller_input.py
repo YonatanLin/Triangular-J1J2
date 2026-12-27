@@ -81,10 +81,13 @@ def test_input_file_to_submitted_jobs(tmp_path):
     """ the command line of the first step on an input file of different runs, then each line of the cases file through
         the queue, request_memory and arguments of the .sub, to the parser of the runner """
     (tmp_path / "input.txt").write_text(
-        HEADER + " gutz_method sector_chi_max onsite_pairing\n"
-        "2 6 5000 1.0 YC infinite 0 Z2piA 0.0 0 None temfpy None 0.05\n"
-        "2 8 20000 1.0 YC infinite 0 Dirac 0.0 0 None temfpy None 0.0\n"
-        "2 6 1000 1.0 YC infinite 0 Dirac 0.0 0 None factorized 300 0.0\n")
+        HEADER + " gutz_method sector_chi_max onsite_pairing csl_theta\n"
+        "2 6 5000 1.0 YC infinite 0 Z2piA 0.0 0 None temfpy None 0.05 0.0\n"
+        "2 8 20000 1.0 YC infinite 0 Dirac 0.0 0 None temfpy None 0.0 0.0\n"
+        "2 6 1000 1.0 YC infinite 0 Dirac 0.0 0 None factorized 300 0.0 0.0\n"
+        "2 6 5000 1.0 YC infinite 0 CSL 0.0 0 None temfpy None 0.0 -0.1\n"
+        "2 6 5000 1.0 YC infinite 0 CSL 0.0 0 None temfpy None 0.0 0.0\n"
+        "2 6 1000 1.0 YC infinite 0 CSL 0.0 0 None factorized 300 0.0 0.1\n")
     subprocess.run([sys.executable, str(CODE_DIR / "CreateGutzwillerInput.py"), "Gutz_test/", "input.txt"], check=True,
                    cwd=tmp_path)
     lines = (tmp_path / "gutz_condor_cases.txt").read_text().splitlines()
@@ -96,7 +99,9 @@ def test_input_file_to_submitted_jobs(tmp_path):
     arguments = re.search(r"^arguments = (.*)$", sub, re.M).group(1)
 
     cases = [dict(zip(queue, line.split(" "), strict=True)) for line in lines]
-    GB = [3.2e-8 * 5000 ** 2 * 12 + 1, 3.2e-8 * 20000 ** 2 * 16 + 1, 4.2e-9 * 12 * 1000 * 300 ** 2 + 1]
+    # the chiral spin liquid has complex tensors, twice the memory (the factorized route is always complex)
+    GB = [3.2e-8 * 5000 ** 2 * 12 + 1, 3.2e-8 * 20000 ** 2 * 16 + 1, 4.2e-9 * 12 * 1000 * 300 ** 2 + 1,
+          6.4e-8 * 5000 ** 2 * 12 + 1, 3.2e-8 * 5000 ** 2 * 12 + 1, 4.2e-9 * 12 * 1000 * 300 ** 2 + 1]
     assert [int(case["mem_MB"]) for case in cases] == [pytest.approx(1024 * x, abs=1) for x in GB]
     for case in cases:
         assert case["case_folder_name"].startswith("Gutz_test/") and (tmp_path / case["case_folder_name"]).is_dir()
@@ -104,6 +109,9 @@ def test_input_file_to_submitted_jobs(tmp_path):
         args = vars(CIC.build_parser(CIC.gutzwiller_input_params).parse_args(argv))
         assert args["chi_max"] == int(case["chi"]) and args["gutz_method"] == case["gutz_method"]
         assert args["onsite_pairing"] == float(case["onsite_pairing"]) and args["model_type"] == case["model_type"]
+        assert args["csl_theta"] == float(case["csl_theta"])
+    assert [case["case_folder_name"].rstrip("/").split("_theta_")[1:] for case in cases] == \
+        [[], [], [], ["-0.1"], ["0.0"], ["0.1_fact_chi0_300"]]
 
 
 def test_other_cases_files_have_no_memory_column(tmp_path, monkeypatch):

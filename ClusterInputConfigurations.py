@@ -170,7 +170,12 @@ gutzwiller_input_params = [
     ("fact_guess_Lx", optional_int, None),  # least columns of the shorter finite cylinder (rounded up to an even number
                                             # of unit cells, the longer has one more), None: 12; _guessLx_<columns>
     ("fact_guess_sector_chi", optional_int, None),  # its sector Slater bond dimension, None: 32; _guesschi0_<n>
-    ("fact_guess_chi", optional_int, None)  # its projected bond dimension, None: 128; _guesschi_<n>
+    ("fact_guess_chi", optional_int, None),  # its projected bond dimension, None: 128; _guesschi_<n>
+    # (not named chi...: the .sub passes --chi, argparse's abbreviation of --chi_max)
+    ("csl_theta", float, 0.0)  # chiral spin liquid ansatz (model_type CSL): the staggered flux theta, in units of pi as
+                               # flux, of the [theta, pi - theta] state (Gutzwiller.MonopoleCondensatePiFluxModel),
+                               # 0: Dirac; _theta_<csl_theta> in the dir name of every CSL run. The Dirac points see the
+                               # flux csl_theta Ly / 3 + flux
 ]
 
 # the Kagome Gutzwiller run has the triangular parameters without the triangular geometry, ansatz choice, site
@@ -179,7 +184,8 @@ gutzwiller_input_params = [
 triangular_only_gutzwiller_params = ("geometry", "model_type", "z2_bond_sign", "helical", "remove_sites",
                                      "circ_hopping", "nnn_hopping", "gutz_method", "sector_chi_max", "iMPS_Lx_factor",
                                      "fact_max_sweeps", "z2_nematic_bond", "nnn_pairing", "onsite_pairing",
-                                     "nn_pairing", "fact_guess_Lx", "fact_guess_sector_chi", "fact_guess_chi")
+                                     "nn_pairing", "fact_guess_Lx", "fact_guess_sector_chi", "fact_guess_chi",
+                                     "csl_theta")
 kagome_gutzwiller_input_params = [param for param in gutzwiller_input_params
                                   if param[0] not in triangular_only_gutzwiller_params]
 

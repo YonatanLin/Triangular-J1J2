@@ -9,7 +9,7 @@ The input file has a header line of the names of gutzwiller_input_params (those 
 line per run. gutz_condor_cases.txt gets the memory request of each run (GutzwillerMemoryMB) before its directory.
 """
 import sys
-from Main import CreateGutzwillerCaseDir
+from Main import CreateGutzwillerCaseDir, model_type_CSL
 from ClusterInputConfigurations import (CreateTriangularCaseDirFromInputFile, gutzwiller_input_params,
                                         input_param_name, input_param_type)
 from JobUtilities.RunCondorWithReqMem import gutzwillerMem
@@ -26,7 +26,7 @@ def KeptChi(params):
     spec = TriangularGutzwillerSpec(p["geometry"], p["model_type"],
                                     **{name: p[name] for name in ("z2_bond_sign", "helical", "nnn_hopping",
                                                                   "circ_hopping", "z2_nematic_bond", "nnn_pairing",
-                                                                  "onsite_pairing", "nn_pairing")})
+                                                                  "onsite_pairing", "nn_pairing", "csl_theta")})
     return SlateriMPSKeptChi(spec, p["Lx"], p["Ly"], p["chi_max"], p["svd_min"], flux=p["flux"],
                              gs_manifold_index=p["gs_manifold_index"], norm_magz=p["norm_magz"],
                              monopole_Q=p["monopole_Q"])
@@ -39,7 +39,9 @@ def GutzwillerMemoryMB(params):
     N_sites = int(params["Lx"]) * int(params["Ly"]) * (2 if params["geometry"] == "XC" else 1)
     return round(gutzwillerMem({"chi": int(params["chi_max"]), "area": N_sites, "finite": params["bc_MPS"],
                                 "gutz_method": params["gutz_method"], "sector_chi": params["sector_chi_max"],
-                                "kept_chi": KeptChi(params)}))
+                                "kept_chi": KeptChi(params),
+                                "complex": params.get("model_type") == model_type_CSL
+                                           and float(params["csl_theta"]) != 0.0}))
 
 
 if __name__ == "__main__":

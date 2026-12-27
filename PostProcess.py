@@ -73,7 +73,7 @@ CORRELATION_LENGTH_COLUMNS = ("two_Sz", "phase", "ring_K", "n", "n_points", "xi_
 J2_FILE = "J2.txt"
 # the triangular Gutzwiller case dir names (Main.GutzwillerCaseDirName): bc_MPS, Ly, geometry, helical Ly (YC<Ly>-1).
 # The gsindex tag is optional: the default 0 is left out since it was dropped from the names (Main.GsIndexDirTag)
-TRIANGULAR_GUTZWILLER_CASE_NAME = re.compile(r"(?:(?:Dirac|Z2|Z2piA|Z2piB)_)?(finite|infinite)_Lx_\d+_Ly_(\d+)_chi_\d+_"
+TRIANGULAR_GUTZWILLER_CASE_NAME = re.compile(r"(?:(?:Dirac|Z2|Z2piA|Z2piB|CSL)_)?(finite|infinite)_Lx_\d+_Ly_(\d+)_chi_\d+_"
                                              r"flux_[-+0-9.e]+_(YC|XC|YC(\d+)-1)(?:_gsindex_\d+)?(?:_|$)")
 KAGOME_GUTZWILLER_CASE_NAME = re.compile(r"Kagome_(finite|infinite)_Lx_\d+_Ly_(\d+)_chi_\d+_flux_[-+0-9.e]+"
                                          r"(?:_gsindex_\d+)?(?:_|$)")

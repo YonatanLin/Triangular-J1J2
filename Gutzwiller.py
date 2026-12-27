@@ -33,8 +33,8 @@ from Main import (AbsMagzFromNormMagz, BuildTriangularLattice, TriangularXC, LxI
                   model_type_dirac, model_type_Z2, pauli_x, pauli_y, pauli_z, ResolveJastrowTrotterRes,
                   ResolveVirtualParity, VirtualParitiesToRun, RemovedSitesDisabled, GUTZ_METHOD_TEMFPY, GUTZ_METHOD_FACTORIZED,
                   ResolveSectorChiMax, IMPS_LX_FACTOR_DEFAULT, Z2_NEMATIC_BONDS, Z2_NEMATIC_BOND_DEFAULT,
-                  model_type_Z2_pi_A, model_type_Z2_pi_B, FACT_GUESS_LX_DEFAULT, FACT_GUESS_SECTOR_CHI_DEFAULT,
-                  FACT_GUESS_CHI_DEFAULT, FactGuessCells, FactGuessChiCaps, FactGuessDirTag)
+                  model_type_Z2_pi_A, model_type_Z2_pi_B, model_type_CSL, FACT_GUESS_LX_DEFAULT,
+                  FACT_GUESS_SECTOR_CHI_DEFAULT, FACT_GUESS_CHI_DEFAULT, FactGuessCells, FactGuessChiCaps, FactGuessDirTag)
 
 svd_min_slater_default = 5e-7
 jastrow_default_total_trunc = 1.e-5
@@ -557,6 +557,19 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
         circ_hopping is the other nematic amplitude allowed up to NNN, the hopping on the e2 bonds around the YC
         cylinder. With onsite_pairing the two are the nematic descendant of No. 20, which has the hoppings of the U(1)
         ansatz and no other pairing up to NNN (PSG/nematic_psg.py, part E).
+        The optional csl_theta (theta, in units of pi) is the staggered flux of the chiral spin liquid of Yang et al.,
+        PRL 137, 106502 (2026), their [theta, pi - theta] state H = -t sum_<ij> e^{i phi_ij} f^dag_i f_j + h.c., with the
+        anticlockwise sum of phi equal to theta in the down triangles and pi - theta in the up ones. In the gauge of their
+        Fig. 1b, that of the hoppings here (with their overall -t in the signs), a spinon hopping along +e1 gets
+        e^{-i theta} and the other bonds don't change. So the rhombi keep their flux pi, and flux is that of the straight
+        ring of e2 bonds. The other rings have another one, by the triangles in between, and the Dirac points move to
+        k.e2 = +-pi / 2 - theta / 3: they see the flux csl_theta Ly / 3 + flux, and flux = 0 and 1 are not symmetric
+        points any more. To change theta alone, take flux = flux(theta = 0) - csl_theta Ly / 3 (the gauge with theta / 3
+        on each bond of the triangles does it by itself). theta breaks time reversal, gaps the Dirac nodes
+        (gap 4 sqrt(3) sin(|theta| / 3) up to |theta| = pi / 2) and gives the occupied band of each spin a Chern number
+        +-1, opposite for theta and -theta. The scalar chirality of the anticlockwise triangles has the sign of theta.
+        theta -> -theta with flux -> -flux is complex conjugation (test_chiral_spin_liquid.py). Non helical YC, without a
+        monopole flux and without the other optional terms.
     """
     def init_terms(self, model_params):
         plus_hc = True
@@ -569,6 +582,9 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
         self.nnn_hopping = float(model_params.get("nnn_hopping", 0.0))
         # magnitude of the hopping on the YC bonds around the cylinder (e2), relative to the e1, e2 - e1 bonds
         circ_hopping = float(model_params.get("circ_hopping", 1.0))
+        # staggered flux theta of the chiral spin liquid, in units of pi
+        self.csl_theta = float(model_params.get("csl_theta", 0.0))
+        self.ring_flux = float(model_params["flux"])   # in units of pi
         lat = self.lat
         bc = lat.boundary_conditions
         # the flux per unit cell of the Lx x Ly cylinder (not N_sites / unit cell size, which is smaller with removed
@@ -601,6 +617,15 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
         nys, nxs = np.arange(0, Ly), np.arange(0, Lx)
         y_coors, x_coors = np.meshgrid(nys, nxs) # first coordinate of the matrix (row) is the x coordinate
         strength_x = np.ones((Lx, Ly), dtype=np.complex128)
+        if self.csl_theta != 0.0:
+            assert YC and not helical, "the chiral spin liquid ansatz is implemented for the (non helical) YC cylinder"
+            assert monopole_Q == 0, "the chiral spin liquid ansatz is not implemented with a monopole flux"
+            others = {"circ_hopping": 1.0, "nnn_hopping": 0.0, "nnn_pairing": 0.0, "nn_pairing": 0.0,
+                      "onsite_pairing": 0.0}
+            assert all(float(model_params.get(name, value)) == value for name, value in others.items()), \
+                f"the chiral spin liquid ansatz is not implemented with any of {list(others)}"
+            # the coupling is c^dag_r c_(r + e1), a hop along -e1, against the blue arrows of Fig. 1b of Yang et al.
+            strength_x *= np.exp(1j * pi * self.csl_theta)
         if YC:
             strength_y = np.exp(-1j * dphi * x_coors) * (1 - 2 * ((x_coors + 1) % 2))
             strength_diag = strength_y * np.exp(-1j * (dphi / 2))
@@ -1158,7 +1183,7 @@ def CalculateExactCMatrixForPiFlux(gs_manifold_index, model_params, model_type,
                                    zero_energy_tol=1e-9, plot_lattice=False, abs_magz=0,
                                    results_dir=None, debug=False):
     """ CalculateExactCMatrixForMeanFieldModel for the triangular lattice ansatz of model_type """
-    if model_type in (model_type_dirac, model_type_Z2_pi_A, model_type_Z2_pi_B):
+    if model_type in (model_type_dirac, model_type_CSL, model_type_Z2_pi_A, model_type_Z2_pi_B):
         model = MonopoleCondensatePiFluxModel(model_params)
     elif model_type == model_type_Z2:
         model = Z2MeanFieldModel(model_params)
@@ -1200,6 +1225,78 @@ def HalfFilledSpinBlocksCorrelationMatrix(H, gap_tol):
         assert (e_p[n_sites // 2] - e_p[n_sites // 2 - 1] > gap_tol), \
             "degenerate Fermi level at half filling of a spin block"
         v[parity::2, parity::2] = v_p[:, 0:n_sites // 2]
+    C = v @ HT(v)
+    if np.allclose(C.imag, 0.0, rtol=0, atol=1e-14):
+        C = C.real  # eliminate zero imaginary parts
+    return C
+
+
+class EdgeModesNotSeparatedError(ValueError):
+    """ the cylinder is too short to separate the chiral edge modes of its two ends (ChiralSpinLiquidCorrelationMatrix) """
+
+
+def ChiralSpinLiquidCorrelationMatrix(H, gs_manifold_index, zero_energy_tol, iMPS_chain, csl_theta, edge_crossing,
+                                      require_separated=True, side_tol=0.01):
+    """
+        Correlation matrix C_ij = <c_j^dag c_i> (as slater.correlation_matrix) of the chiral spin liquid ansatz on an open
+        cylinder, H in the particle-hole representation: the lower half of the levels +-E of the up spinons and of the
+        down holes, one fermion per site and S^z = 0.
+        The filled Chern band has a chiral edge mode at each end. For the ring momentum of the Dirac nodes (YC6 with flux
+        1, YC8 with flux 0) the two cross zero energy together, and the finite cylinder hybridizes them to the levels
+        +-eps, eps ~ exp(-Lx / xi), of modes that are half at each end.
+        iMPS_chain False (a finite MPS): this is the mean field ground state, unless |eps| < zero_energy_tol, where the
+        modes at the two ends are filled by gs_manifold_index as the Dirac zero modes (getZeroModesDict).
+        iMPS_chain True (the bulk of the cylinder is cut out for an iMPS): the correlations between the ends would be in
+        the iMPS as a spurious entanglement (2 ln 2) and a degenerate transfer matrix, so when the modes separate to the two
+        ends (up to a weight side_tol on the other half) the left one is filled and the right one empty for both spins. It
+        is the limit of the ground state as the flux goes to the crossing from below, spin symmetric, with the same bulk
+        as the other occupations.
+        On a too short cylinder (small theta) they do not separate: EdgeModesNotSeparatedError, or with
+        require_separated False (cylinders that do not make the final iMPS) the ground state. This is checked for
+        csl_theta != 0 when the flux is at the crossing (edge_crossing), and close to it, when the levels +-eps of one ring
+        momentum are inside the gap of the 2D bands, so edge modes, and not each at one end.
+    """
+    assert np.max(np.abs(H[0::2, 1::2])) < 1e-14, "H should be spin block diagonal"
+    assert SymmetricSpinBlockSpectrum(H, zero_energy_tol), "the spectrum should be symmetric about zero"
+    n = H.shape[0] // 2
+    assert n % 2 == 0, "half filling of each spin block needs an even number of sites"
+    assert not iMPS_chain or gs_manifold_index == 0, "the bulk of an iMPS does not depend on the edge modes occupation"
+    left = np.arange(n) < n // 2
+    v = np.zeros((2 * n, n), dtype=np.complex128)
+    for parity, spin in enumerate(("up", "down")):
+        e_p, v_p = eigh(H[parity::2, parity::2])
+        occupied, pair = v_p[:, :n // 2], v_p[:, n // 2 - 1:n // 2 + 1]  # pair: the levels -eps, eps
+        eps = e_p[n // 2]
+        zero_modes = eps < zero_energy_tol
+        w_left, U = eigh(HT(pair[left]) @ pair[left])
+        separated = w_left[0] < side_tol and w_left[1] > 1 - side_tol
+        w_occupied = np.sum(np.abs(pair[left, 0]) ** 2)
+        hybridized = side_tol < w_occupied < 1 - side_tol
+        if zero_modes:
+            assert separated and e_p[n // 2 + 1] > zero_energy_tol, "the zero modes should be one edge mode at each end"
+        else:
+            assert gs_manifold_index == 0, \
+                f"gs_manifold_index={gs_manifold_index} picks the zero modes occupation, but the spectrum has none"
+        if zero_modes or (iMPS_chain and hybridized and separated):
+            if iMPS_chain:
+                empty_side = {"up": "R", "down": "L"}[spin]  # down: of the hole, the down spinon is at the left end
+            else:
+                empty_side = getZeroModesDict(gs_manifold_index)[spin]
+            filled = pair @ U[:, 0 if empty_side == "L" else 1]
+            occupied = np.concatenate([occupied[:, :-1], filled[:, None]], axis=1)
+            print(f"chiral spin liquid, {spin} block: edge modes at +-{eps:.1e}, the one at the {empty_side} end empty")
+        elif iMPS_chain and require_separated and csl_theta != 0.0 and not separated:
+            # the matrix element of the left half vanishes between different ring momenta: then a mixed level is only
+            # a combination of degenerate modes, filled together
+            same_momentum = abs(np.vdot(pair[left, 0], pair[left, 1])) > side_tol
+            theta = pi * abs(csl_theta)
+            half_gap_2D = 2 * sqrt(3) * np.sin(min(theta, pi - theta) / 3)
+            if edge_crossing or (eps < half_gap_2D and hybridized and same_momentum):
+                raise EdgeModesNotSeparatedError(
+                    f"the chiral edge modes (levels +-{eps:.1e}, {spin} block) of the cylinder for the iMPS are not separated "
+                    f"to its two ends: weight {w_left[0]:.2g} on the other half, more than {side_tol}. csl_theta = "
+                    f"{csl_theta} needs a longer cylinder, a larger iMPS_Lx_factor")
+        v[parity::2, parity::2] = occupied
     C = v @ HT(v)
     if np.allclose(C.imag, 0.0, rtol=0, atol=1e-14):
         C = C.real  # eliminate zero imaginary parts
@@ -1260,10 +1357,14 @@ def Z2EdgeModesCorrelationMatrix(e, v, psi_support_per_spin, zero_energy_tol, si
 
 
 def CalculateExactCMatrixForMeanFieldModel(model, model_type, gs_manifold_index, particle_hole, zero_energy_tol=1e-9,
-                                           plot_lattice=False, abs_magz=0, results_dir=None, debug=False):
+                                           plot_lattice=False, abs_magz=0, results_dir=None, debug=False,
+                                           iMPS_chain=False, require_separated=True):
     """
         Ground state correlation matrix C of the quadratic mean field model (on model.lat), with the filling and the
         zero modes occupation determined as for the pi flux / Z2 ansatz of model_type. Returns (C, model.lat).
+        iMPS_chain: model.lat is a long cylinder from whose bulk an iMPS is cut (iMPSChainCMatrix), and
+                    require_separated: raise if it is too short to separate its edge modes; both only used by the
+                    chiral spin liquid ansatz (ChiralSpinLiquidCorrelationMatrix)
     """
     lat = model.lat
 
@@ -1285,6 +1386,14 @@ def CalculateExactCMatrixForMeanFieldModel(model, model_type, gs_manifold_index,
         np.savetxt(f"debug_magnetized_iMPS/v_Lx_{Lx}.txt", v)
 
     finite_magz = abs(abs_magz) > 0
+    if model_type == model_type_CSL:
+        assert particle_hole and not finite_magz, \
+            "the chiral spin liquid ansatz is implemented in the particle-hole representation, without a magnetization"
+        # the edge modes cross zero energy at the ring momentum k.e2 = pi / 2 or -pi / 2, for any theta
+        ring_momenta = (2 * np.arange(Ly) + model.ring_flux) / Ly   # in units of pi
+        edge_crossing = np.min(np.abs(ring_momenta % 1 - 0.5)) < 1e-9
+        return ChiralSpinLiquidCorrelationMatrix(H, gs_manifold_index, zero_energy_tol, iMPS_chain, model.csl_theta,
+                                                 edge_crossing, require_separated), lat
     if (model_type == model_type_dirac and particle_hole and not finite_magz
             and not SymmetricSpinBlockSpectrum(H, zero_energy_tol)):
         # no common Fermi level 0 of the up spinons and the down holes (e.g. the Kagome pi flux ansatz on an open
@@ -1451,8 +1560,11 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
 
     def __init__(self, geometry, model_type, z2_bond_sign=1, helical=False, remove_sites=None, nnn_hopping=0.0,
                  circ_hopping=1.0, z2_nematic_bond=Z2_NEMATIC_BOND_DEFAULT, nnn_pairing=0.0, onsite_pairing=0.0,
-                 nn_pairing=0.0):
-        """ nn_pairing: NN singlet pairing of the nematic Z2{pi}B ansatz (model_type_Z2_pi_B, Lu's nematic No. 18:
+                 nn_pairing=0.0, csl_theta=0.0):
+        """ csl_theta: staggered flux theta, in units of pi, of the chiral spin liquid ansatz (model_type_CSL, the
+                       Dirac pi flux hoppings with the phases of MonopoleCondensatePiFluxModel; non helical YC only), 0
+                       for the other ansatze
+            nn_pairing: NN singlet pairing of the nematic Z2{pi}B ansatz (model_type_Z2_pi_B, Lu's nematic No. 18:
                         MonopoleCondensatePiFluxModel.AddNNPairing; non helical YC only), 0 for the other ansatze
             onsite_pairing: on-site singlet pairing zeta of the gapped Z2{pi}A ansatz (model_type_Z2_pi_A, the Dirac pi
                             flux hoppings plus MonopoleCondensatePiFluxModel.AddOnsitePairing; YC only), 0 for the
@@ -1510,6 +1622,12 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
             assert geometry == "YC", "the on-site pairing is implemented for the YC cylinder"
         else:
             assert self.onsite_pairing == 0.0, "onsite_pairing is for the Z2{pi}A ansatz"
+        self.csl_theta = float(csl_theta)
+        if model_type == model_type_CSL:
+            assert geometry == "YC" and not helical, \
+                "the chiral spin liquid ansatz is implemented for the (non helical) YC cylinder"
+        else:
+            assert self.csl_theta == 0.0, "csl_theta is for the chiral spin liquid ansatz"
 
     def fermion_lattice(self, site, Lx, Ly, spinfull, bc_MPS, bc=None):
         if bc is None:
@@ -1529,6 +1647,10 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
         if self.model_type == model_type_dirac:
             return {"init_H_MPO": False, "monopole_Q": monopole_Q, "flux": flux, "particle_hole": particle_hole,
                     "nnn_hopping": self.nnn_hopping, "circ_hopping": self.circ_hopping}
+        elif self.model_type == model_type_CSL:
+            assert monopole_Q == 0, "the chiral spin liquid ansatz is not implemented with a monopole flux"
+            return {"init_H_MPO": False, "monopole_Q": 0, "flux": flux, "particle_hole": particle_hole,
+                    "csl_theta": self.csl_theta}
         elif self.model_type == model_type_Z2:
             assert particle_hole, "Z2 ansatz with pairing needs the particle-hole representation"
             model_params = Z2MeanFieldModelOptimalQSL(self.z2_bond_sign, flux=flux, nematic_bond=self.z2_nematic_bond)
@@ -1549,7 +1671,7 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
         raise ValueError("inrecognized model type")
 
     def mean_field_model(self, model_params):
-        if self.model_type in (model_type_dirac, model_type_Z2_pi_A, model_type_Z2_pi_B):
+        if self.model_type in (model_type_dirac, model_type_CSL, model_type_Z2_pi_A, model_type_Z2_pi_B):
             return MonopoleCondensatePiFluxModel(model_params)
         elif self.model_type == model_type_Z2:
             return Z2MeanFieldModel(model_params)
@@ -1582,7 +1704,7 @@ class TriangularGutzwillerSpec(GutzwillerLatticeSpec):
                                        remove_sites=self.remove_sites, nnn_hopping=self.nnn_hopping,
                                        circ_hopping=self.circ_hopping, nnn_pairing=self.nnn_pairing,
                                        onsite_pairing=self.onsite_pairing, nn_pairing=self.nn_pairing,
-                                       **suffix_kwargs)
+                                       csl_theta=self.csl_theta, **suffix_kwargs)
 
 
 class KagomeGutzwillerSpec(GutzwillerLatticeSpec):
@@ -1639,11 +1761,12 @@ def GetTriangularFluxSlaterMPS(Lx, Ly, spinfull, site, geometry, slater_trunc_pa
 
 
 def iMPSChainCMatrix(spec, site, Lx, Ly, spinfull, model_params, n_cells, gs_manifold_index, particle_hole,
-                     zero_energy_tol, norm_magz):
+                     zero_energy_tol, norm_magz, require_separated=True):
     """ correlation matrix of the mean field ground state on the finite cylinder of n_cells iMPS unit cells (Lx columns
         each), from which an iMPS unit cell is cut: monopole_Q (per unit cell) scaled to the cylinder, and C in the
         periodic gauge (spec.periodic_gauge_phases), so the bulk repeats with the unit cell. Returns C, its lattice and
-        the absolute magnetization of the cylinder """
+        the absolute magnetization of the cylinder. require_separated: see ChiralSpinLiquidCorrelationMatrix, False for
+        the cylinders that do not make the final iMPS """
     lat = spec.fermion_lattice(site, n_cells * Lx, Ly, spinfull, "finite")
     params = dict(model_params, lattice=lat)
     Q_unitcell = model_params.get("monopole_Q", 0)
@@ -1651,7 +1774,8 @@ def iMPSChainCMatrix(spec, site, Lx, Ly, spinfull, model_params, n_cells, gs_man
         params["monopole_Q"] = Q_unitcell * n_cells
     abs_magz = AbsMagzFromNormMagz(norm_magz, lat.N_sites // 2)
     C, lat = CalculateExactCMatrixForMeanFieldModel(spec.mean_field_model(params), spec.model_type, gs_manifold_index,
-                                                    particle_hole, zero_energy_tol=zero_energy_tol, abs_magz=abs_magz)
+                                                    particle_hole, zero_energy_tol=zero_energy_tol, abs_magz=abs_magz,
+                                                    iMPS_chain=True, require_separated=require_separated)
     if Q_unitcell != 0:
         g = spec.periodic_gauge_phases(lat, Lx, Q_unitcell, particle_hole)
         C = g[:, None] * C * np.conj(g)[None, :]
@@ -1696,14 +1820,19 @@ def GetFluxSlaterMPS(spec, Lx, Ly, spinfull, site, slater_trunc_par, bc_MPS, gs_
     else:
         abs_magz_unitcell = AbsMagzFromNormMagz(norm_magz, lat_finite.N_sites // 2)
 
-        def chain_C(n_cells):
+        def chain_C(n_cells, require_separated=True):
             return iMPSChainCMatrix(spec, site, Lx, Ly, spinfull, model_params, n_cells, gs_manifold_index,
-                                    particle_hole, zero_energy_tol, norm_magz)
+                                    particle_hole, zero_energy_tol, norm_magz, require_separated)
 
         C_short, lat_short, abs_magz_short = chain_C(iMPS_Lx_factor)
         C_long, lat_long, abs_magz_long = chain_C(iMPS_Lx_factor + 1)
         assert (abs_magz_short + abs_magz_unitcell == abs_magz_long), \
                 "magnetization should fit in unitcell for iMPS temfpy calculation"
+        if spec.model_type == model_type_CSL:
+            half = C_short.shape[0] // 2
+            N_left_short, N_left_long = (np.trace(C[0:half:2, 0:half:2]).real for C in (C_short, C_long))
+            assert abs(N_left_short - N_left_long) < 0.25, \
+                "the edge modes are separated on only one of the two cylinders: change iMPS_Lx_factor"
         # the cut on a unit cell boundary also for an odd iMPS_Lx_factor (factor * Lx // 2 for an even one)
         middle_site_mps_ind_short = lat_short.lat2mps_idx([(iMPS_Lx_factor // 2) * Lx, 0, 0])
 
@@ -1712,8 +1841,8 @@ def GetFluxSlaterMPS(spec, Lx, Ly, spinfull, site, slater_trunc_par, bc_MPS, gs_
             # the finite cylinders of the initial guess of the factorized iMPS fit: an even number of unit cells
             # (cut in the middle, on a unit cell boundary as the long chains), at least fact_guess_Lx columns
             n_guess = FactGuessCells(fact_guess_Lx, Lx)
-            C_guess_short, lat_guess_short, _ = chain_C(n_guess)
-            C_guess_long, _, _ = chain_C(n_guess + 1)
+            C_guess_short, lat_guess_short, _ = chain_C(n_guess, require_separated=False)
+            C_guess_long, _, _ = chain_C(n_guess + 1, require_separated=False)
             C_data = {"C_short": C_short, "C_long": C_long, "cut": int(middle_site_mps_ind_short),
                       "sites_per_cell": imps_unitcell, "C_guess_short": C_guess_short, "C_guess_long": C_guess_long,
                       "cut_guess": int(lat_guess_short.lat2mps_idx([n_guess * Lx // 2, 0, 0])), "n_guess": n_guess}
@@ -1763,7 +1892,7 @@ def SlateriMPSKeptChi(spec, Lx, Ly, chi_max, svd_min, flux=0.0, gs_manifold_inde
     site = FermionSite(conserve='N')
     n_cells = 2 * int(np.ceil(min_columns / (2 * Lx)))
     C, lat, _ = iMPSChainCMatrix(spec, site, Lx, Ly, True, spec.mean_field_params(flux, monopole_Q, True), n_cells,
-                                 gs_manifold_index, True, 1e-9, norm_magz)
+                                 gs_manifold_index, True, 1e-9, norm_magz, require_separated=False)
     start = int(lat.lat2mps_idx([n_cells // 2 * Lx, 0, 0]))
     kept = [NumKeptSchmidtStates(C[:cut, :cut], chi_max, svd_min)
             for cut in range(start, start + lat.N_sites // n_cells)]
@@ -2096,7 +2225,8 @@ def SpinonTriangularLatticeMeanFieldGutzwillerProjection(Ly, geometry, bc_MPS, g
                                                          z2_bond_sign=1, helical=False, remove_sites=None,
                                                          nnn_hopping=0.0, circ_hopping=1.0,
                                                          z2_nematic_bond=Z2_NEMATIC_BOND_DEFAULT, nnn_pairing=0.0,
-                                                         onsite_pairing=0.0, nn_pairing=0.0, **kwargs):
+                                                         onsite_pairing=0.0, nn_pairing=0.0, csl_theta=0.0,
+                                                         **kwargs):
     """
         SpinonMeanFieldGutzwillerProjection of the triangular lattice ansatz of model_type.
         z2_bond_sign: sign of the bond amplitudes relative to mu, zeta in the Z2 ansatz (see Z2MeanFieldModel).
@@ -2114,9 +2244,12 @@ def SpinonTriangularLatticeMeanFieldGutzwillerProjection(Ly, geometry, bc_MPS, g
                      TriangularGutzwillerSpec.
         onsite_pairing: on-site singlet pairing zeta of the Z2{pi}A ansatz (model_type_Z2_pi_A), see
                         TriangularGutzwillerSpec.
+        csl_theta: staggered flux theta, in units of pi, of the chiral spin liquid ansatz (model_type_CSL), see
+                   TriangularGutzwillerSpec.
     """
     spec = TriangularGutzwillerSpec(geometry, model_type, z2_bond_sign, helical, remove_sites, nnn_hopping,
-                                    circ_hopping, z2_nematic_bond, nnn_pairing, onsite_pairing, nn_pairing)
+                                    circ_hopping, z2_nematic_bond, nnn_pairing, onsite_pairing, nn_pairing,
+                                    csl_theta)
     SpinonMeanFieldGutzwillerProjection(spec, Ly, bc_MPS, gs_manifold_index, **kwargs)
 
 

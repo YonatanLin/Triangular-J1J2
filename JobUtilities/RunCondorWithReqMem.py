@@ -102,6 +102,9 @@ def gutzwillerMem(params_dict):
     # infinite: 1.4e-8 - 2.9e-8 (YC5-9, chi 3000-25000), growing with chi: 3.2e-8, 11% above the largest. chi is the
     #           number of states kept: kept_chi (Gutzwiller.SlateriMPSKeptChi) when svd_min keeps less than chi
     # finite: 0.45e-8 - 0.77e-8 (YC6, Lx 10-18, chi 8000-15000): 1e-8, 30% above the largest
+    # all of these had real tensors: twice that for complex ones (the chiral spin liquid). Measured locally (YC6, the same
+    # Dirac state real and cast to complex, less the 0.2-0.4 GB of the imports): infinite, chi 2000: 1.1 GB and 2.4 GB (the
+    # chiral spin liquid 2.2 GB); finite, Lx 6: the chi^2 part twice as large. No large complex run was measured
     chi, area = params_dict["chi"],  params_dict["area"]
     if params_dict.get("gutz_method", "temfpy") == "factorized":
         return factorizedGutzwillerMem(params_dict)
@@ -109,6 +112,8 @@ def gutzwillerMem(params_dict):
         chi_factor = 1e-8 * chi**2
     else:
         chi_factor = 3.2e-8 * min(chi, params_dict.get("kept_chi") or chi)**2
+    if params_dict.get("complex", False):
+        chi_factor *= 2
     return ((chi_factor * area) + 1) * 1024
 
 

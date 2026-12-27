@@ -8,6 +8,7 @@ import pickle
 
 import numpy as np
 import pytest
+import tenpy.linalg.np_conserved as npc
 from tenpy.algorithms import dmrg
 from tenpy.models.aklt import AKLTChain
 from tenpy.models.tf_ising import TFIChain
@@ -19,7 +20,7 @@ from Main import BuildTriangularLattice
 from PostProcess import (CORRELATION_LENGTH_COLUMNS, CollectPostProcessResults, CorrelationLengthExtrapolation,
                          FitInverseCorrelationLength, IsSupportedPostProcessType, PostProcessResults,
                          TRANSFER_MATRIX_COLUMNS, TRANSFER_MATRIX_FILE, TRANSFER_MATRIX_SPECTRUM,
-                         TransferMatrixSpectrum, _FirstNonDegenerate)
+                         TransferMatrixSpectrum, _FirstNonDegenerate, _InjectiveMPS, _NumberOfUnitEigenvalues)
 
 J, EPS, PHASE, K, QUALITY = 1, 4, 3, 5, 6  # columns of TransferMatrixSpectrum
 
@@ -69,6 +70,90 @@ def _xxz_inverse_correlation_length(Delta):
     q2 = np.exp(-2 * np.arccosh(Delta))
     theta_2, theta_3 = 2 * np.sum(q2 ** ((n + 0.5) ** 2)), 1 + 2 * np.sum(q2 ** (n[1:] ** 2.0))
     return -np.log(theta_2 ** 2 / theta_3 ** 2)
+
+
+# ----------------------------------------------------------------------
+# iMPS that are a direct sum of several states
+# ----------------------------------------------------------------------
+def _direct_sum(psi_1, psi_2, theta=0.0, norm_2=1.0, mix=0.0):
+    """
+    The iMPS with the blocks psi_1 and psi_2 of the same weight, psi_2 multiplied by norm_2 exp(i theta) per unit cell. If
+    they are the same state, mix is the angle of a rotation between the copies, which hides the blocks and keeps the
+    canonical form. Not brought to the canonical form by tenpy, which can remove one of the blocks.
+    """
+    Bs = [npc.grid_concat([[psi_1.get_B(i), None], [None, psi_2.get_B(i) * (norm_2 * np.exp(1j * theta) if i == 0 else 1)]],
+                          axes=["vL", "vR"]) for i in range(psi_1.L)]
+    if mix != 0:
+        legs = [psi_1.get_B(0).get_leg("vL"), psi_1.get_B(0).get_leg("vL").conj()]
+        one = npc.diag(1.0, legs[0], labels=["vL", "vR"])
+        U = npc.grid_concat([[one * np.cos(mix), one * -np.sin(mix)], [one * np.sin(mix), one * np.cos(mix)]],
+                            axes=["vL", "vR"])
+        U_dagger = npc.grid_concat([[one * np.cos(mix), one * np.sin(mix)], [one * -np.sin(mix), one * np.cos(mix)]],
+                                   axes=["vL", "vR"])
+        Bs[0] = npc.tensordot(U, Bs[0], axes=["vR", "vL"])
+        Bs[-1] = npc.tensordot(Bs[-1], U_dagger, axes=["vR", "vL"])
+    S = [np.concatenate([psi_1.get_SL(i), psi_2.get_SL(i)]) / np.sqrt(2) for i in range(psi_1.L)]
+    return MPS(psi_1.sites, Bs, S + S[:1], bc="infinite", form="B", unit_cell_width=psi_1.unit_cell_width)
+
+
+def _random_state(seed, chi=8):
+    """A random iMPS with 2 sites per unit cell, conserving Sz: a finite correlation length."""
+    lat = XXZChain({"L": 2, "bc_MPS": "infinite", "sort_charge": True}).lat
+    np.random.seed(seed)
+    psi = MPS.from_random_unitary_evolution(lat.mps_sites(), chi, ["up", "down"], bc="infinite")
+    psi.unit_cell_width = lat.mps_unit_cell_width
+    psi.canonical_form()
+    return psi, lat
+
+
+@pytest.mark.parametrize("theta", [0.0, 0.01, 2.0686])
+def test_copies_of_a_state(tmp_path, theta):
+    """
+    As in the (unconverged) YC6 iDMRG of J2 = 0.125, chi = 3000, init stripe60: two copies of a gapped state with a relative
+    phase theta per unit cell, a "correlation length" of 3e5 columns, and ln(2) more entanglement entropy.
+    """
+    psi, lat = _random_state(0)
+    copies = _direct_sum(psi, psi, theta, 1 - 1e-5, mix=0.7)
+    assert abs(copies.entanglement_entropy(bonds=[0])[0] - psi.entanglement_entropy(bonds=[0])[0] - np.log(2)) < 1e-9
+    expected = TransferMatrixSpectrum(psi, 2)
+    spectrum = TransferMatrixSpectrum(copies, 2)
+    assert np.sum(spectrum[:, EPS] < 2e-5) == 3  # of 4 = 2^2, besides the trivial one: the bug
+    np.testing.assert_allclose(spectrum[3:7, EPS], expected[0, EPS], atol=1e-4)  # 4 times each of the others
+
+    single = _InjectiveMPS(copies)
+    assert single.chi[0] == psi.chi[0]
+    assert abs(single.entanglement_entropy(bonds=[0])[0] - psi.entanglement_entropy(bonds=[0])[0]) < 1e-6
+    assert abs(abs(single.overlap(psi, understood_infinite=True)) - 1) < 1e-6
+    np.testing.assert_allclose(TransferMatrixSpectrum(single, 2)[:, EPS], expected[:, EPS], atol=1e-5)
+
+    case_dir = _write_case(tmp_path / "copies", copies, lat)  # through the post-process
+    PostProcessResults(str(case_dir), TRANSFER_MATRIX_SPECTRUM)
+    table = _table(case_dir)
+    assert np.all(table[:, TRANSFER_MATRIX_COLUMNS.index("chi")] == psi.chi[0])
+    np.testing.assert_allclose(table[:, TRANSFER_MATRIX_COLUMNS.index("inverse_xi")], expected[:, EPS], atol=1e-5)
+
+
+def test_superposition_of_different_states():
+    """Two states: 2 eigenvalues 1, one state is kept. A single state is returned as it is."""
+    psi_1, psi_2 = _random_state(0)[0], _random_state(1)[0]
+    assert _InjectiveMPS(psi_1) is psi_1
+    single = _InjectiveMPS(_direct_sum(psi_1, psi_2))
+    assert single.chi[0] == psi_1.chi[0]
+    overlaps = [abs(single.overlap(psi, understood_infinite=True)) for psi in (psi_1, psi_2)]
+    assert abs(max(overlaps) - 1) < 1e-6 and min(overlaps) < 0.9
+
+
+def test_number_of_unit_eigenvalues(tmp_path):
+    assert _NumberOfUnitEigenvalues([3.02e-6, 3.02e-6, 5.29e-6, 0.636, 0.636]) == 3  # of the YC6 run
+    assert _NumberOfUnitEigenvalues([0.0, -1e-15, 0.5]) == 2
+    assert _NumberOfUnitEigenvalues([5e-4, 1.1e-3, 1.5e-3]) == 0  # a long correlation length
+    assert _NumberOfUnitEigenvalues([0.2, 0.4]) == 0
+    # a table saved before _InjectiveMPS is left out of the extrapolation
+    table = np.zeros((4, len(TRANSFER_MATRIX_COLUMNS)))
+    table[:, TRANSFER_MATRIX_COLUMNS.index("inverse_xi")] = [3e-6, 3e-6, 5e-6, 0.6]
+    np.savetxt(tmp_path / TRANSFER_MATRIX_FILE, table)
+    with pytest.raises(ValueError, match="no runs with a single state"):
+        CorrelationLengthExtrapolation([tmp_path], tmp_path / "extrapolation")
 
 
 # ----------------------------------------------------------------------

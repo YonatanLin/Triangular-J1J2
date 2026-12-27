@@ -61,6 +61,10 @@ TRANSFER_MATRIX_N_EIGS = 12  # per sector
 TRANSFER_MATRIX_MIN_RING_OVERLAP = 0.9  # of |<psi|T_y|psi>| per unit cell, for the ring momenta
 # eps_1 ... eps_(n-1) are near degenerate if eps_n - eps_1 is less than this fraction of eps_(n+1) - eps_1
 TRANSFER_MATRIX_DEGENERACY_RATIO = 0.15
+# eigenvalues of modulus 1 up to this are those of an iMPS made of several states, not of a long correlation length, if the
+# next inverse correlation length is larger by more than the ratio (it is a few times larger in a critical state)
+TRANSFER_MATRIX_BLOCKS_TOL = 1e-3
+TRANSFER_MATRIX_BLOCKS_RATIO = 100
 # CorrelationLengthExtrapolation: a row per sector, momentum and n; eps_inf_*_95 is the half width of the 95% confidence
 # interval, b the exponent of the power law fit
 CORRELATION_LENGTH_COLUMNS = ("two_Sz", "phase", "ring_K", "n", "n_points", "xi_largest_chi", "eps_inf_linear",
@@ -557,6 +561,77 @@ def _RingMomenta(eigs, vecs, W, S, cluster_tol):
     return K, quality
 
 
+def _NumberOfUnitEigenvalues(eps):
+    """The number of the inverse correlation lengths eps (without that of the trivial eigenvalue) that are 0 up to the
+    accuracy of the state, separated by a gap from the others: 0 for an injective iMPS, see _InjectiveMPS."""
+    eps = np.sort(eps)
+    small = [i for i in range(1, len(eps)) if eps[i - 1] < TRANSFER_MATRIX_BLOCKS_TOL
+             and eps[i] > TRANSFER_MATRIX_BLOCKS_RATIO * max(eps[i - 1], 0)]
+    return small[-1] if small else 0
+
+
+def _InjectiveMPS(psi, n_eigs=TRANSFER_MATRIX_N_EIGS):
+    """
+    psi, or one of its blocks if the virtual space of the iMPS psi splits into blocks B = B_1 + B_2 + ... (direct sum), as can
+    happen in iDMRG that did not converge: several copies of the same state, or a superposition of different states. Then the
+    transfer matrix has an eigenvalue 1 per block, and per pair of equal blocks a pair of eigenvalues exp(+-i theta), all
+    slightly below 1 numerically: huge "correlation lengths" that don't appear in the correlations of local operators
+    of copies, and only add a constant to those of different states (long range order). ln(2) of the entanglement entropy
+    of two equal blocks and half of their bond dimension are also of the copies only.
+    A right eigenvector of eigenvalue 1 other than the identity is a combination of the projectors to the blocks: its
+    Hermitian part, minus the identity part, is positive in some blocks and negative in the others. The part with the larger
+    weight is kept, until there is one block. The energy is that of psi, not of the block.
+    """
+    import tenpy.linalg.np_conserved as npc
+    from tenpy.networks.mps import MPS, TransferMatrix
+
+    while True:
+        T = TransferMatrix(psi, psi, charge_sector=0, form="B")
+        eigs, vecs = T.eigenvectors(min(n_eigs + 1, T.flat_linop.shape[0]), which="LM")
+        order = np.argsort(-np.abs(eigs), kind="stable")
+        eigs = np.asarray(eigs, dtype=complex)[order]
+        n_unit = _NumberOfUnitEigenvalues(-np.log(np.maximum(np.abs(eigs[1:]), 1e-300)))
+        if n_unit == 0:
+            return psi
+        print(f"WARNING: {n_unit + 1} transfer matrix eigenvalues of modulus 1 (n for n different states, n^2 for n copies "
+              f"of a state), {eigs[:n_unit + 1]}, the next one has modulus {abs(eigs[n_unit + 1])}: the iMPS is a direct "
+              f"sum, not a single state with a long correlation length")
+        S2 = psi.get_SL(0) ** 2
+        candidates = []
+        for eig, i in zip(eigs[:n_unit + 1], order):
+            if abs(eig - 1) > np.sqrt(TRANSFER_MATRIX_BLOCKS_TOL):
+                continue
+            v = vecs[i].split_legs().transpose(["vL", "vL*"])
+            v = v / npc.norm(v)
+            for factor in (1, 1j):  # the Hermitian and the anti-Hermitian parts of v
+                H = v * factor
+                H = H + H.conj().transpose(["vL", "vL*"])
+                H = H - npc.trace(H.scale_axis(S2, "vL")) * npc.eye_like(H, labels=["vL", "vL*"])
+                candidates.append((npc.norm(H.scale_axis(np.sqrt(S2), "vL")), H))
+        size, H = max(candidates, key=lambda c: c[0], default=(0, None))
+        if size < 1e-6:
+            print("WARNING: could not separate the blocks (states that the translation by a unit cell permutes)")
+            return psi
+        h, V = npc.eigh(H)
+        V.iset_leg_labels(["vL", "vR"])
+        weights = np.zeros(len(h))
+        for block, (charges, _) in zip(V._data, zip(V._qdata, V._data)):
+            rows, cols = (leg.get_slice(q) for leg, q in zip(V.legs, charges))
+            weights[cols] += S2[rows] @ np.abs(block) ** 2
+        keep = h > 0 if weights[h > 0].sum() >= weights[h < 0].sum() else h < 0
+        V.iproject(keep, "vR")
+        Bs = [psi.get_B(i, form="B") for i in range(psi.L)]
+        Bs[0] = npc.tensordot(V.conj(), Bs[0], axes=["vL*", "vL"]).ireplace_label("vR*", "vL")
+        Bs[-1] = npc.tensordot(Bs[-1], V, axes=["vR", "vL"])
+        S = np.sqrt(weights[keep] / weights[keep].sum())
+        SVs = [S] + [psi.get_SL(i) for i in range(1, psi.L)] + [S]
+        chi, S_ent = psi.chi[0], psi.entanglement_entropy(bonds=[0])[0]
+        psi = MPS(psi.sites, Bs, SVs, bc="infinite", form=None, unit_cell_width=psi.unit_cell_width)
+        psi.canonical_form()
+        print(f"    kept the part with weight {weights[keep].sum()}: chi {chi} -> {psi.chi[0]}, "
+              f"S {S_ent} -> {psi.entanglement_entropy(bonds=[0])[0]}")
+
+
 def TransferMatrixSpectrum(psi, n_columns, sites_per_ring=None, two_Sz=TRANSFER_MATRIX_TWO_SZ,
                            n_eigs=TRANSFER_MATRIX_N_EIGS):
     """
@@ -592,9 +667,11 @@ def TransferMatrixSpectrum(psi, n_columns, sites_per_ring=None, two_Sz=TRANSFER_
         if has_trivial:
             if abs(eigs[0] - 1) > 1e-6:
                 print(f"WARNING: the largest transfer matrix eigenvalue is {eigs[0]}, not 1: psi is not normalized")
-            if len(eigs) > 1 and abs(eigs[1]) > 1 - 1e-10:
-                print(f"WARNING: a second transfer matrix eigenvalue of modulus {abs(eigs[1])}: psi is a cat state")
             eigs, vecs = eigs[1:], vecs[1:]
+            n_unit = _NumberOfUnitEigenvalues(-np.log(np.maximum(np.abs(eigs), 1e-300)))
+            if n_unit > 0:
+                print(f"WARNING: psi is a direct sum of several states, {n_unit} eigenvalues {eigs[:n_unit]} are not of a "
+                      f"correlation length (_InjectiveMPS)")
         keep = np.abs(eigs) > 1e-12  # zero up to rounding: no correlations
         eigs, vecs = eigs[keep], [v for v, k in zip(vecs, keep) if k]
         K = quality = np.full(len(eigs), np.nan)
@@ -611,11 +688,13 @@ def CalculateTransferMatrixSpectrum(results_dir, psi_filename=None, n_eigs=TRANS
     TransferMatrixSpectrum of the iMPS of the DMRG or Gutzwiller case dir results_dir, saved in
     results_dir/transfer_matrix_spectrum.csv with the bond dimension and the entanglement entropy of the cut between
     columns, and the energy, in the first columns (TRANSFER_MATRIX_COLUMNS): the input of CorrelationLengthExtrapolation.
-    The ring momenta are for the YC cylinder, not helical.
+    The ring momenta are for the YC cylinder, not helical. If the iMPS is a direct sum of several states, the spectrum, the
+    bond dimension and the entropy are of one of them (_InjectiveMPS), with a warning.
     """
     print(results_dir)
     psi = LoadPsi(results_dir, psi_filename)
     assert psi.bc == "infinite", f"the transfer matrix spectrum is that of an iMPS, {results_dir} has a finite MPS"
+    psi = _InjectiveMPS(psi)
     lat = _mps_lattice(psi, results_dir)
     sites_per_ring = lat.N_sites_per_ring
     # T_y of _RingTranslationMatrix: site y -> y + 1 of a periodic ring, in the MPS order
@@ -722,11 +801,24 @@ def CorrelationLengthExtrapolation(results_dirs, output_path, two_Sz=None, n_del
     only says that eps_inf is below its upper end. The momenta are those of the run with the largest bond dimension, up
     to momentum_tol; of a pair of opposite momenta (complex conjugate eigenvalues) one is kept. A run with less than n
     eigenvalues of a momentum is left out of its fit (see n_eigs of CalculateTransferMatrixSpectrum).
+    Runs whose iMPS is a direct sum of several states (saved before _InjectiveMPS, or that it can't separate) are left out.
     Also fits S = (c/6) ln(xi) + const, xi the largest correlation length of each run: the central charge if gapless,
     meaningless if S and xi saturate.
     Saves output_path.csv (a row per fit, CORRELATION_LENGTH_COLUMNS) and output_path.png. Returns the rows as dicts, and c.
     """
-    tables = [np.loadtxt(_result_file_path(d, TRANSFER_MATRIX_FILE), ndmin=2) for d in results_dirs]
+    tables, single_state_dirs = [], []
+    for d in results_dirs:
+        table = np.loadtxt(_result_file_path(d, TRANSFER_MATRIX_FILE), ndmin=2)
+        n_unit = _NumberOfUnitEigenvalues(table[table[:, _TM_TWO_SZ] != 2, _TM_EPS])
+        if n_unit > 0:
+            print(f"WARNING: left out, {n_unit} eigenvalues of modulus 1 besides the trivial one, the iMPS is a direct sum of "
+                  f"several states: rerun the {TRANSFER_MATRIX_SPECTRUM} post-process  {d}")
+            continue
+        tables.append(table)
+        single_state_dirs.append(d)
+    results_dirs = single_state_dirs
+    if not tables:
+        raise ValueError("no runs with a single state")
     order = np.argsort([table[0, _TM_CHI] for table in tables], kind="stable")
     tables = [tables[i] for i in order]
     xi_max = np.array([1 / np.min(table[:, _TM_EPS]) for table in tables])

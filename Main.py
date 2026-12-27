@@ -18,6 +18,7 @@ from tenpy.models.lattice import IrregularLattice
 import tenpy.linalg.np_conserved as npc
 import tenpy.models
 from tenpy.algorithms import dmrg
+from tenpy.algorithms.tebd import RandomUnitaryEvolution
 from numpy.linalg import eigh, det, inv
 from tenpy.tools.misc import setup_logging
 import pickle
@@ -992,11 +993,42 @@ def initialStateFromFile(initial_state):
     return "from_file" in initial_state
 
 
+# <initial state>_complex: the initial state made complex by a random circuit (ComplexRandomizedMPS)
+COMPLEX_INITIAL_STATE_SUFFIX = "_complex"
+COMPLEX_CIRCUIT_STEPS = 2
+
+
+def SplitComplexInitialState(initial_state):
+    """ (the initial state without COMPLEX_INITIAL_STATE_SUFFIX, whether it had it). The names of the states from file
+        are kept: these are continued as they are, a complex state stays complex. """
+    if not initialStateFromFile(initial_state) and initial_state.endswith(COMPLEX_INITIAL_STATE_SUFFIX):
+        return initial_state[:-len(COMPLEX_INITIAL_STATE_SUFFIX)], True
+    return initial_state, False
+
+
+def ComplexRandomizedMPS(psi, n_steps=COMPLEX_CIRCUIT_STEPS):
+    """
+        psi evolved by n_steps of a random circuit of complex two-site unitaries on the bonds of the MPS chain. The
+        initial state of a DMRG that can break time reversal spontaneously: the DMRG of a real H from a real state stays
+        real, also in a complex dtype, and a real state has no scalar chirality.
+        The unitaries conserve the charges of the sites, so with S^z conservation the total S^z and, for an infinite
+        MPS, the virtual spin sector (integer or half-integer at a given bond) are those of psi.
+    """
+    psi = psi.copy()
+    RandomUnitaryEvolution(psi, {"N_steps": n_steps, "trunc_params": {"chi_max": 100, "svd_min": 1.0e-10}}).run()
+    psi.canonical_form()
+    return psi
+
+
 def GetLatticeInitialState(initial_state, lat, initial_psi_dir, abs_magz, ordered_states=None):
     """
         initial MPS of the DMRG on lat: "Random" (a random product state of total Sz abs_magz), "from_file" (the
-        ground state of an earlier run in initial_psi_dir) or one of ordered_states, a dict of name: f(lat) -> MPS
+        ground state of an earlier run in initial_psi_dir) or one of ordered_states, a dict of name: f(lat) -> MPS.
+        "Random_complex" or <ordered state>_complex: that state made complex by a random circuit (ComplexRandomizedMPS),
+        for a DMRG that can break time reversal spontaneously
     """
+    full_name = initial_state
+    initial_state, make_complex = SplitComplexInitialState(initial_state)
     if ordered_states is None:
         ordered_states = {}
     N_sites = lat.N_sites
@@ -1031,7 +1063,10 @@ def GetLatticeInitialState(initial_state, lat, initial_psi_dir, abs_magz, ordere
     else:
         raise ValueError("unrecognized initial state")
 
-    CheckInitialStateMagnetization(psi, initial_state, abs_magz, lat.mps_sites()[0])
+    if make_complex:
+        psi = ComplexRandomizedMPS(psi)
+    print(f"initial state {full_name}: {psi.dtype}, bond dimension {max(psi.chi)}")
+    CheckInitialStateMagnetization(psi, full_name, abs_magz, lat.mps_sites()[0])
     return psi
 
 

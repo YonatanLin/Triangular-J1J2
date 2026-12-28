@@ -65,6 +65,9 @@ TRANSFER_MATRIX_DEGENERACY_RATIO = 0.15
 # next inverse correlation length is larger by more than the ratio (it is a few times larger in a critical state)
 TRANSFER_MATRIX_BLOCKS_TOL = 1e-3
 TRANSFER_MATRIX_BLOCKS_RATIO = 100
+# of the eigenvectors that separate the states: mixing near degenerate ones is harmless, resolving them takes very long
+TRANSFER_MATRIX_BLOCKS_EIG_TOL = 1e-5
+TRANSFER_MATRIX_BLOCKS_MIN_SIZE = 1e-2  # of the part of an eigenvector other than the identity, relative to it: not noise
 # CorrelationLengthExtrapolation: a row per sector, momentum and n; eps_inf_*_95 is the half width of the 95% confidence
 # interval, b the exponent of the power law fit
 CORRELATION_LENGTH_COLUMNS = ("two_Sz", "phase", "ring_K", "n", "n_points", "xi_largest_chi", "eps_inf_linear",
@@ -563,8 +566,11 @@ def _RingMomenta(eigs, vecs, W, S, cluster_tol):
 
 def _NumberOfUnitEigenvalues(eps):
     """The number of the inverse correlation lengths eps (without that of the trivial eigenvalue) that are 0 up to the
-    accuracy of the state, separated by a gap from the others: 0 for an injective iMPS, see _InjectiveMPS."""
+    accuracy of the state, separated by a gap from the others: 0 for an injective iMPS, see _InjectiveMPS. All of them if
+    there are no others: a group that doesn't end within the computed eigenvalues (from 4 copies of a state)."""
     eps = np.sort(eps)
+    if len(eps) > 0 and eps[-1] < TRANSFER_MATRIX_BLOCKS_TOL:
+        return len(eps)
     small = [i for i in range(1, len(eps)) if eps[i - 1] < TRANSFER_MATRIX_BLOCKS_TOL
              and eps[i] > TRANSFER_MATRIX_BLOCKS_RATIO * max(eps[i - 1], 0)]
     return small[-1] if small else 0
@@ -581,35 +587,51 @@ def _InjectiveMPS(psi, n_eigs=TRANSFER_MATRIX_N_EIGS):
     A right eigenvector of eigenvalue 1 other than the identity is a combination of the projectors to the blocks: its
     Hermitian part, minus the identity part, is positive in some blocks and negative in the others. The part with the larger
     weight is kept, until there is one block. The energy is that of psi, not of the block.
+    n copies have n^2 eigenvalues of modulus 1, possibly more than n_eigs, and those computed can be only of pairs: such
+    an eigenvector v maps one copy to another, and v v^dagger is the projector to a copy.
     """
     import tenpy.linalg.np_conserved as npc
     from tenpy.networks.mps import MPS, TransferMatrix
 
     while True:
         T = TransferMatrix(psi, psi, charge_sector=0, form="B")
-        eigs, vecs = T.eigenvectors(min(n_eigs + 1, T.flat_linop.shape[0]), which="LM")
+        eigs, vecs = T.eigenvectors(min(n_eigs + 1, T.flat_linop.shape[0]), which="LM",
+                                    tol=TRANSFER_MATRIX_BLOCKS_EIG_TOL)
         order = np.argsort(-np.abs(eigs), kind="stable")
         eigs = np.asarray(eigs, dtype=complex)[order]
         n_unit = _NumberOfUnitEigenvalues(-np.log(np.maximum(np.abs(eigs[1:]), 1e-300)))
         if n_unit == 0:
             return psi
-        print(f"WARNING: {n_unit + 1} transfer matrix eigenvalues of modulus 1 (n for n different states, n^2 for n copies "
-              f"of a state), {eigs[:n_unit + 1]}, the next one has modulus {abs(eigs[n_unit + 1])}: the iMPS is a direct "
+        n_text, next_text = f"{n_unit + 1}", "all the computed ones"
+        if n_unit < len(eigs) - 1:
+            next_text = f"the next one has modulus {abs(eigs[n_unit + 1])}"
+        else:
+            n_text = f"at least {n_unit + 1}"
+        print(f"WARNING: {n_text} transfer matrix eigenvalues of modulus 1 (n for n different states, n^2 for n copies "
+              f"of a state), {eigs[:n_unit + 1]}, {next_text}: the iMPS is a direct "
               f"sum, not a single state with a long correlation length")
         S2 = psi.get_SL(0) ** 2
-        candidates = []
+
+        def without_identity(H):  # and its size
+            H = H - npc.trace(H.scale_axis(S2, "vL")) * npc.eye_like(H, labels=["vL", "vL*"])
+            return npc.norm(H.scale_axis(np.sqrt(S2), "vL")) * np.sqrt(len(S2)), H
+
+        candidates, pair_candidates = [], []
         for eig, i in zip(eigs[:n_unit + 1], order):
-            if abs(eig - 1) > np.sqrt(TRANSFER_MATRIX_BLOCKS_TOL):
-                continue
             v = vecs[i].split_legs().transpose(["vL", "vL*"])
             v = v / npc.norm(v)
-            for factor in (1, 1j):  # the Hermitian and the anti-Hermitian parts of v
-                H = v * factor
-                H = H + H.conj().transpose(["vL", "vL*"])
-                H = H - npc.trace(H.scale_axis(S2, "vL")) * npc.eye_like(H, labels=["vL", "vL*"])
-                candidates.append((npc.norm(H.scale_axis(np.sqrt(S2), "vL")), H))
+            if abs(eig - 1) < np.sqrt(TRANSFER_MATRIX_BLOCKS_TOL):
+                for factor in (1, 1j):  # the Hermitian and the anti-Hermitian parts of v
+                    H = v * factor
+                    candidates.append(without_identity(H + H.conj().transpose(["vL", "vL*"])))
+            else:
+                v_conj = v.conj().ireplace_labels(["vL*", "vL"], ["b*", "a*"])  # of v[vL, vL*]: legs b*, a*
+                H = npc.tensordot(v, v_conj, axes=["vL*", "a*"]).ireplace_label("b*", "vL*")
+                pair_candidates.append(without_identity(H * len(S2)))  # v v^dagger, of the order of v
         size, H = max(candidates, key=lambda c: c[0], default=(0, None))
-        if size < 1e-6:
+        if size < TRANSFER_MATRIX_BLOCKS_MIN_SIZE and n_unit == len(eigs) - 1:
+            size, H = max(pair_candidates, key=lambda c: c[0], default=(0, None))
+        if size < TRANSFER_MATRIX_BLOCKS_MIN_SIZE:
             print("WARNING: could not separate the blocks (states that the translation by a unit cell permutes)")
             return psi
         h, V = npc.eigh(H)

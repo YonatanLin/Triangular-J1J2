@@ -61,9 +61,14 @@ def scalar_chirality_term(psi, i, j, k):
     `conserve='Sz'` -- TeNPy does not even define Sx/Sy operators in that
     case, only Sp, Sm, Sz.
 
-    The 6 terms are evaluated with `MPS.expectation_value_term`, which
-    TeNPy can evaluate for three arbitrary (not necessarily neighboring)
-    sites.
+    The operators of the 6 terms are 3 pairs of Hermitian conjugates with
+    opposite imaginary coefficients, so chi is real:
+
+        chi = Im <Sm_i Sp_j Sz_k> - Im <Sm_i Sz_j Sp_k> + Im <Sz_i Sm_j Sp_k>
+
+    and 0 for real tensors. The 3 terms are evaluated with
+    `MPS.expectation_value_term`, which TeNPy can evaluate for three
+    arbitrary (not necessarily neighboring) sites.
 
     Parameters
     ----------
@@ -78,20 +83,10 @@ def scalar_chirality_term(psi, i, j, k):
     chi : float
         The (real) scalar spin chirality of the triangle (i, j, k).
     """
-    terms = [
-        (-0.5j, 'Sm', 'Sp', 'Sz'),
-        (+0.5j, 'Sm', 'Sz', 'Sp'),
-        (+0.5j, 'Sp', 'Sm', 'Sz'),
-        (-0.5j, 'Sz', 'Sm', 'Sp'),
-        (-0.5j, 'Sp', 'Sz', 'Sm'),
-        (+0.5j, 'Sz', 'Sp', 'Sm'),
-    ]
     chi = 0.0
-    for coeff, op_i, op_j, op_k in terms:
-        chi += coeff * psi.expectation_value_term([(op_i, i), (op_j, j), (op_k, k)])
-    # chi is the expectation value of a Hermitian operator -> real
-    assert(abs(np.imag(chi)) < 1e-14), "imaginary part of chirality should be 0"
-    return np.real(chi)
+    for sign, op_i, op_j, op_k in ((1, 'Sm', 'Sp', 'Sz'), (-1, 'Sm', 'Sz', 'Sp'), (1, 'Sz', 'Sm', 'Sp')):
+        chi += sign * np.imag(psi.expectation_value_term([(op_i, i), (op_j, j), (op_k, k)]))
+    return chi
 
 def WrapAroundCylinder(lattice, x, y):
     """

@@ -21,7 +21,7 @@ from Main import BuildTriangularLattice
 from PostProcess import (CORRELATION_LENGTH_COLUMNS, CollectPostProcessResults, CorrelationLengthExtrapolation,
                          FitInverseCorrelationLength, IsSupportedPostProcessType, PostProcessResults,
                          TRANSFER_MATRIX_COLUMNS, TRANSFER_MATRIX_FILE, TRANSFER_MATRIX_SPECTRUM,
-                         TransferMatrixSpectrum, _FirstNonDegenerate)
+                         TransferMatrixSpectrum, _FirstNonDegenerate, _Singlets)
 
 J, EPS, PHASE, K, QUALITY = 1, 4, 3, 5, 6  # columns of TransferMatrixSpectrum
 
@@ -257,8 +257,12 @@ def test_gapped_xxz_extrapolates_to_the_exact_correlation_length(tmp_path):
     assert {r["two_Sz"] for r in results} == {0, 2}
     raw_error = _eps_1(case_dirs, 2)[-1] - exact
     assert raw_error > 0.1 * exact  # without the extrapolation 1 / xi is more than 10% too large
+    for two_Sz in (0, 2):  # the largest n is the least accurate (Sec. III of the paper)
+        errors = [abs(r["eps_inf_linear"] - exact) for r in results if r["two_Sz"] == two_Sz]
+        assert len(errors) == 3 and max(errors) < 0.05 * exact
+        assert max(errors[:2]) < raw_error / 3 and errors[2] < raw_error / 2
     for r in results:
-        assert abs(r["eps_inf_linear"] - exact) < 0.05 * exact and abs(r["eps_inf_linear"] - exact) < raw_error / 3
+        assert np.isnan(r["S"])  # not SU(2) symmetric
         assert r["eps_inf_linear"] - r["eps_inf_linear_95"] > 0.15  # gapped: 0 is far outside
 
 
@@ -319,6 +323,46 @@ def test_first_non_degenerate():
     assert _FirstNonDegenerate(np.array([0.1, 0.12, 0.13])) == 2
     assert _FirstNonDegenerate(np.array([0.2095, 0.2110, 0.2378, 0.2402])) == 3  # XXZ, Delta = 2, 2 Sz = 0
     assert _FirstNonDegenerate(np.array([0.1])) == 2
+
+
+# ----------------------------------------------------------------------
+# singlets and triplets
+# ----------------------------------------------------------------------
+def _multiplets_table(singlets, triplets, chi=100, splitting=2e-5):
+    """A transfer matrix table with the (inverse_xi, phase) of singlets and triplets, whose two members are split."""
+    rows = [(0, eps, phase) for eps, phase in singlets]
+    rows += [(two_Sz, eps + (splitting if two_Sz == 2 else 0), phase) for eps, phase in triplets for two_Sz in (0, 2)]
+    return np.array([[chi, 0.1 * np.log(chi), -0.5, two_Sz, j + 1, np.exp(-2 * eps), phase, eps, phase, 1.0]
+                     for j, (two_Sz, eps, phase) in enumerate(sorted(rows))])
+
+
+def test_singlets_of_an_SU2_symmetric_state():
+    """As the chi = 6000 YC6 run: a singlet at 0.42283 next to a triplet at 0.42472, and a singlet of another momentum."""
+    singlets = [(0.15516, 1.047), (0.19443, 0.0), (0.42283, 1.046), (0.42472, 0.0)]
+    table = _multiplets_table(singlets, [(0.23233, 0.0), (0.42472, 1.047), (0.6, 0.0)])
+    np.testing.assert_allclose(_Singlets(table, 0.3)[:, 7], [eps for eps, _ in singlets])
+    # beyond the last 2 Sz = 2 row it is not known
+    np.testing.assert_allclose(_Singlets(_multiplets_table(singlets, [(0.23233, 0.0)]), 0.3)[:, 7], [0.15516, 0.19443])
+    assert _Singlets(_multiplets_table(singlets, [(0.23233, 0.0)], splitting=0.01), 0.3) is None  # not SU(2) symmetric
+    assert _Singlets(table[table[:, 3] == 0], 0.3) is None
+
+
+def test_extrapolation_does_not_mix_singlets_and_triplets(tmp_path):
+    """A triplet crosses the second singlet as chi grows: the delta of the two lowest levels is not of one sector."""
+    dirs = []
+    for chi, delta, triplet in ((100, 0.3, 0.45), (200, 0.2, 0.42), (400, 0.1, 0.35)):
+        eps = 0.05 + 0.5 * delta
+        table = _multiplets_table([(eps + m * delta, 0.0) for m in (0, 1, 1.5, 2)],
+                                  [(triplet, 0.0), (triplet + 0.2, 0.0), (1.5, 0.0)], chi)
+        dirs.append(tmp_path / str(chi))
+        dirs[-1].mkdir()
+        np.savetxt(dirs[-1] / TRANSFER_MATRIX_FILE, table)
+    results, _ = CorrelationLengthExtrapolation(dirs, tmp_path / "out")
+    singlets = [r for r in results if r["two_Sz"] == 0]
+    assert [r["n"] for r in singlets] == [2, 3, 4] and all(r["S"] == 0 for r in singlets)
+    for r in singlets:
+        assert r["eps_inf_linear"] == pytest.approx(0.05, abs=1e-9)
+    assert all(np.isnan(r["S"]) for r in results if r["two_Sz"] == 2)
 
 
 # ----------------------------------------------------------------------

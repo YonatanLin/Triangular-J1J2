@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
-from iMPSBlocks import InjectiveMPS, NumberOfUnitEigenvalues
+from iMPSBlocks import InjectiveMPS, InseparableBlocks, NumberOfUnitEigenvalues, SeparateBlocks
 from ResultsIO import FindPkl, FindPsi, LoadLattice, LoadPath, LoadPsi, LATTICE_FILE, MPS_LATTICE_FILE
 
 
@@ -18,13 +18,14 @@ JIANG_ANALYSIS_SHORT = "jiang_analysis_short"  # jiang_analysis without the cost
 KAGOME_GUTZWILLER_ENERGY = "kagome_gutzwiller_energy"
 TRIANGULAR_GUTZWILLER_ENERGY = "triangular_gutzwiller_energy"
 TRANSFER_MATRIX_SPECTRUM = "transfer_matrix_spectrum"  # of an iMPS, the input of CorrelationLengthExtrapolation
+CHIRALITY = "chirality"  # of an iMPS: <S_i . (S_j x S_k)> of the triangles, in each of its blocks (copies / states)
 SITE_ENERGIES = "site_energies"  # of the DMRG ground states (the Gutzwiller states: the *_gutzwiller_energy types)
 VIRTUAL_PARITY_DIR_NAMES = "virtual_parity_dir_names"  # results_dir is the parent dir of the cases
 DEFAULT_TAGS_DIR_NAMES = "default_tags_dir_names"  # results_dir is the parent dir of the cases
 SUPPORTED_POST_PROCESS_TYPES = {ENTANGLEMENT_ENTROPY, SPECIAL_POINTS_STRUCTURE_FACTOR, MAGZ,
                                 SPIN_COMPONENTS_STRUCTURE_FACTOR, DIMER_CORRELATIONS, JIANG_ANALYSIS,
                                 JIANG_ANALYSIS_SHORT, KAGOME_GUTZWILLER_ENERGY, TRIANGULAR_GUTZWILLER_ENERGY, SITE_ENERGIES,
-                                TRANSFER_MATRIX_SPECTRUM, VIRTUAL_PARITY_DIR_NAMES, DEFAULT_TAGS_DIR_NAMES}
+                                TRANSFER_MATRIX_SPECTRUM, CHIRALITY, VIRTUAL_PARITY_DIR_NAMES, DEFAULT_TAGS_DIR_NAMES}
 # spin_correlations_Lx_<Lx>: the correlation output of the DMRG / Gutzwiller run (Main.J1J2CorrelationsOutput) of an
 # iMPS on a window of Lx columns, in the subdir spin_correlations_Lx_<Lx> of the case dir (CalculateSpinCorrelationsLx)
 SPIN_CORRELATIONS_LX = "spin_correlations_Lx"
@@ -62,10 +63,19 @@ TRANSFER_MATRIX_N_EIGS = 12  # per sector
 TRANSFER_MATRIX_MIN_RING_OVERLAP = 0.9  # of |<psi|T_y|psi>| per unit cell, for the ring momenta
 # eps_1 ... eps_(n-1) are near degenerate if eps_n - eps_1 is less than this fraction of eps_(n+1) - eps_1
 TRANSFER_MATRIX_DEGENERACY_RATIO = 0.15
+# relative difference of the inverse correlation lengths of the 2 Sz = 0 and 2 members of a multiplet: below 2e-4 in the YC6
+# runs of chi 4000 to 8000, where the closest singlet and triplet differ by 4e-3
+TRANSFER_MATRIX_MULTIPLET_TOL = 1e-3
 # CorrelationLengthExtrapolation: a row per sector, momentum and n; eps_inf_*_95 is the half width of the 95% confidence
-# interval, b the exponent of the power law fit
-CORRELATION_LENGTH_COLUMNS = ("two_Sz", "phase", "ring_K", "n", "n_points", "xi_largest_chi", "eps_inf_linear",
+# interval, b the exponent of the power law fit; S = 0 if only the singlets of 2 Sz = 0 are used, otherwise nan
+CORRELATION_LENGTH_COLUMNS = ("two_Sz", "S", "phase", "ring_K", "n", "n_points", "xi_largest_chi", "eps_inf_linear",
                               "eps_inf_linear_95", "eps_inf_power", "eps_inf_power_95", "b")
+# the chirality post-process of an iMPS: a row per block (CalculateChirality), and a row per block and triangle
+CHIRALITY_FILE = "chirality.txt"
+CHIRALITY_COLLECTED_FILE = "chirality_collected.txt"
+CHIRALITY_MAP_FILE = "chirality_map.csv"
+CHIRALITY_COLUMNS = ("block", "weight", "chi", "S", "conj_overlap", "chirality_up", "chirality_down", "chirality_spread")
+CHIRALITY_MAP_COLUMNS = ("block", "is_up", "center_x", "center_y", "i", "j", "k", "chirality")
 # the J2 values of the Kagome / triangular Gutzwiller energies, as the parameter file of the overlaps runs
 J2_FILE = "J2.txt"
 # the triangular Gutzwiller case dir names (Main.GutzwillerCaseDirName): bc_MPS, Ly, geometry, helical Ly (YC<Ly>-1).
@@ -639,6 +649,65 @@ def CalculateTransferMatrixSpectrum(results_dir, psi_filename=None, n_eigs=TRANS
     return table
 
 
+def CalculateChirality(results_dir, psi_filename=None):
+    """
+    The scalar chirality <S_i . (S_j x S_k)>, i, j, k anticlockwise, of the elementary triangles of the iMPS of the DMRG or
+    Gutzwiller case dir results_dir (YC cylinder), in each block of the iMPS (iMPSBlocks.SeparateBlocks): a real iMPS has no
+    chirality, but it can be the sum Psi + Psi* of two states of opposite chirality, one in each block. A state that breaks
+    time reversal has a nonzero chirality in a block, opposite in its complex conjugate, and an overlap per unit cell
+    with its complex conjugate below 1. Two copies of a real state have 0 and 1, up to the truncation: compare bond dimensions.
+    The largest possible |chirality| of a triangle is sqrt(3) / 4 = 0.433.
+    Saves in results_dir:
+        chirality.txt: a row per block (CHIRALITY_COLUMNS), the largest weight first: weight, bond dimension, entanglement
+            entropy, overlap per unit cell with the complex conjugate, mean chirality of the up and of the down triangles,
+            and the largest difference between triangles of the same orientation;
+        chirality_map.csv: a row per block and triangle of the unit cell (CHIRALITY_MAP_COLUMNS);
+        chirality.png: the triangles of the first block.
+    """
+    import matplotlib.pyplot as plt
+    from WaveFunctionProperties import compute_chirality_map, plot_chirality_map
+
+    print(results_dir)
+    psi = LoadPsi(results_dir, psi_filename)
+    assert psi.bc == "infinite", f"the chirality of the blocks is that of an iMPS, {results_dir} has a finite MPS"
+    lat = _mps_lattice(psi, results_dir)
+    assert lat.dim == 2 and len(lat.unit_cell) == 1, "the triangles are those of the YC triangular lattice"
+    try:
+        blocks = SeparateBlocks(psi)
+    except InseparableBlocks as error:
+        print(f"WARNING: {error}: the chirality is that of the whole state, 0 if it is real")
+        blocks = [(1.0, psi)]
+    print(f"{len(blocks)} block(s), of a {'complex' if psi.dtype.kind == 'c' else 'real'} iMPS")
+    if len(blocks) == 1 and psi.dtype.kind != "c":
+        print("WARNING: real tensors that were not separated into blocks, the chirality is 0 by construction. If the "
+              f"{TRANSFER_MATRIX_SPECTRUM} post-process found several blocks this says nothing about the state: run again")
+
+    rows, map_rows = [], []
+    for ind_block, (weight, block) in enumerate(blocks):
+        block_conj = block.copy()
+        for i in range(block.L):
+            block_conj.set_B(i, block.get_B(i, form="B").unary_blockwise(np.conj), form="B")
+        conj_overlap = abs(block.overlap(block_conj, understood_infinite=True))
+        triangles = compute_chirality_map(block, lat)
+        is_up = np.array([t["orientation"] == "up" for t in triangles])
+        chirality = np.array([t["chirality"] for t in triangles])
+        spread = max(np.ptp(chirality[is_up]), np.ptp(chirality[~is_up]))
+        rows.append([ind_block, weight, block.chi[0], block.entanglement_entropy(bonds=[0])[0], conj_overlap,
+                     np.mean(chirality[is_up]), np.mean(chirality[~is_up]), spread])
+        map_rows += [[ind_block, up, *t["center"], *t["sites"], t["chirality"]] for up, t in zip(is_up, triangles)]
+        print(f"block {ind_block}: weight {weight}, chi {block.chi[0]}, overlap per unit cell with the complex conjugate "
+              f"{conj_overlap}, chirality {rows[-1][-3]} (up triangles), {rows[-1][-2]} (down), spread {spread}", flush=True)
+        if ind_block == 0:
+            fig, _ = plot_chirality_map(triangles, lattice=lat)
+            fig.savefig(_result_file_path(results_dir, "chirality.png", assert_exist=False), dpi=200, bbox_inches="tight")
+            plt.close(fig)
+    np.savetxt(_result_file_path(results_dir, CHIRALITY_FILE, assert_exist=False), np.array(rows),
+               header=" ".join(CHIRALITY_COLUMNS))
+    np.savetxt(_result_file_path(results_dir, CHIRALITY_MAP_FILE, assert_exist=False), np.array(map_rows),
+               header=" ".join(CHIRALITY_MAP_COLUMNS))
+    return np.array(rows), np.array(map_rows)
+
+
 def FitInverseCorrelationLength(delta, eps):
     """
     Extrapolation of the inverse correlation length eps of iMPS of different bond dimensions to delta = 0, delta the
@@ -714,19 +783,44 @@ def _FirstNonDegenerate(eps):
     return n
 
 
+def _Singlets(table, momentum_tol):
+    """
+    The 2 Sz = 0 rows of a transfer matrix table that are not the Sz = 0 member of a multiplet: those without a 2 Sz = 2
+    row of the same momentum and inverse correlation length (up to TRANSFER_MATRIX_MULTIPLET_TOL), matched one to one.
+    Rows beyond the last computed 2 Sz = 2 one can't be classified and are left out. None if the state is not SU(2)
+    symmetric up to the tolerance (the leading 2 Sz = 2 row has no 2 Sz = 0 partner), or without these sectors.
+    """
+    rows, partners = (table[table[:, _TM_TWO_SZ] == two_Sz] for two_Sz in (0, 2))
+    if len(rows) == 0 or len(partners) == 0:
+        return None
+    is_singlet = rows[:, _TM_EPS] < np.max(partners[:, _TM_EPS]) * (1 - TRANSFER_MATRIX_MULTIPLET_TOL)
+    is_free = np.ones(len(rows), dtype=bool)  # without a partner yet
+    for i, partner in enumerate(partners[np.argsort(partners[:, _TM_EPS], kind="stable")]):
+        distance = np.abs(rows[:, _TM_EPS] - partner[_TM_EPS])
+        distance[~is_free | ~_same_momentum(rows, partner[_TM_PHASE], partner[_TM_K], momentum_tol)] = np.inf
+        if np.min(distance) < TRANSFER_MATRIX_MULTIPLET_TOL * partner[_TM_EPS]:
+            is_free[np.argmin(distance)] = False
+        elif i == 0:
+            return None
+    return rows[is_singlet & is_free]
+
+
 def CorrelationLengthExtrapolation(results_dirs, output_path, two_Sz=None, n_deltas=None, momentum_tol=0.3):
     """
     The correlation length in the limit of infinite bond dimension, from the transfer_matrix_spectrum post-process of runs
     of the same state with different bond dimensions, results_dirs (a list, chosen by the user: runs that converged to
     different states can't be fitted together). In every sector two_Sz (default all) and momentum (phase along the
     cylinder, ring momentum), eps_1 is fitted against delta = eps_n - eps_1 (FitInverseCorrelationLength), n in n_deltas,
-    by default the first two n that are not of a near degeneracy at the largest bond dimension (_FirstNonDegenerate):
+    by default the first three n that are not of a near degeneracy at the largest bond dimension (_FirstNonDegenerate):
         eps_inf > 0: the correlations of the sector decay with the length 1 / eps_inf. eps_inf = 0: gapless.
     delta -> 0 in both cases, only eps_inf distinguishes them. The linear and power law fits, the n and the sectors should
     agree: their spread is the uncertainty rather than the confidence interval of one fit, and an interval that includes 0
     only says that eps_inf is below its upper end. The momenta are those of the run with the largest bond dimension, up
     to momentum_tol; of a pair of opposite momenta (complex conjugate eigenvalues) one is kept. A run with less than n
     eigenvalues of a momentum is left out of its fit (see n_eigs of CalculateTransferMatrixSpectrum).
+    If all the runs are SU(2) symmetric, 2 Sz = 0 is of the singlets only (_Singlets, S = 0 in the results): the triplets are
+    in 2 Sz = 2 (with any higher spins), and a delta between a singlet and a triplet is not of one correlation function.
+    Different momenta that the unit cell folds onto the same phase are not separated.
     Runs whose iMPS is a direct sum of several states (saved before InjectiveMPS, or that it can't separate) are left out.
     Also fits S = (c/6) ln(xi) + const, xi the largest correlation length of each run: the central charge if gapless,
     meaningless if S and xi saturate.
@@ -758,9 +852,15 @@ def CorrelationLengthExtrapolation(results_dirs, output_path, two_Sz=None, n_del
     print(f"S = (c/6) ln(xi) + const: c = {c}, xi grows by a factor {xi_max[-1] / xi_max[0]}")
 
     sectors = np.unique(tables[-1][:, _TM_TWO_SZ]) if two_Sz is None else two_Sz
+    singlets = [_Singlets(table, momentum_tol) for table in tables]
+    is_SU2 = all(rows is not None for rows in singlets)
     results, fits = [], []
     for sector in sectors:
-        in_sector = [t[np.isnan(t[:, _TM_TWO_SZ]) if np.isnan(sector) else t[:, _TM_TWO_SZ] == sector] for t in tables]
+        spin = np.nan
+        if is_SU2 and sector == 0:
+            in_sector, spin = singlets, 0
+        else:
+            in_sector = [t[np.isnan(t[:, _TM_TWO_SZ]) if np.isnan(sector) else t[:, _TM_TWO_SZ] == sector] for t in tables]
         rows = in_sector[-1]
         used = np.zeros(len(rows), dtype=bool)
         for i in range(len(rows)):
@@ -770,20 +870,20 @@ def CorrelationLengthExtrapolation(results_dirs, output_path, two_Sz=None, n_del
             used |= _same_momentum(rows, phase, K, momentum_tol) | _same_momentum(rows, -phase, -K, momentum_tol)
             eps = [np.sort(t[_same_momentum(t, phase, K, momentum_tol), _TM_EPS]) for t in in_sector]
             n_first = _FirstNonDegenerate(eps[-1])
-            for n in (n_first, n_first + 1) if n_deltas is None else n_deltas:
+            for n in range(n_first, n_first + 3) if n_deltas is None else n_deltas:
                 points = np.array([[e[n - 1] - e[0], e[0]] for e in eps if len(e) >= n]).reshape(-1, 2)
                 if len(points) < 3:
                     continue
                 fit = FitInverseCorrelationLength(points[:, 0], points[:, 1])
                 results.append(dict(zip(CORRELATION_LENGTH_COLUMNS, [
-                    sector, phase, K, n, len(points), 1 / points[-1, 1], *fit["linear"][:2], *fit["power"][:2],
+                    sector, spin, phase, K, n, len(points), 1 / points[-1, 1], *fit["linear"][:2], *fit["power"][:2],
                     fit["power"][3]])))
                 fits.append((points, fit))
     if not results:
         raise ValueError("no sector and momentum with enough transfer matrix eigenvalues in at least 3 runs")
 
     for r in results:
-        print(f"2 Sz = {r['two_Sz']}, phase {r['phase']:.3f}, ring K {r['ring_K']:.3f}, delta = eps_{r['n']} - eps_1 "
+        print(f"2 Sz = {r['two_Sz']}{'' if np.isnan(r['S']) else ' (singlets)'}, phase {r['phase']:.3f}, ring K {r['ring_K']:.3f}, delta = eps_{r['n']} - eps_1 "
               f"({r['n_points']} runs):")
         for name in ("linear", "power"):
             eps_inf, error = r[f"eps_inf_{name}"], r[f"eps_inf_{name}_95"]
@@ -802,45 +902,62 @@ def CorrelationLengthExtrapolation(results_dirs, output_path, two_Sz=None, n_del
     output_path = str(output_path)
     np.savetxt(output_path + ".csv", np.array([[r[name] for name in CORRELATION_LENGTH_COLUMNS] for r in results]),
                header=" ".join(CORRELATION_LENGTH_COLUMNS))
-    _PlotCorrelationLengthExtrapolation(results, fits, xi_max, S, c, output_path + ".png")
+    chis = [table[0, _TM_CHI] for table in tables]
+    _PlotCorrelationLengthExtrapolation(results, fits, chis, xi_max, S, c, output_path + ".png")
     return results, c
 
 
-def _PlotCorrelationLengthExtrapolation(results, fits, xi_max, S, c, path):
-    """The fits of the leading momentum of each sector (at most 3 sectors), a panel per sector, and S vs. ln(xi)."""
+def _PlotCorrelationLengthExtrapolation(results, fits, chis, xi_max, S, c, path):
+    """The fits, a panel per sector and momentum: the leading momentum of each sector, then the other leading ones, at most
+    3 panels; and S vs. ln(xi). The bond dimensions chis are written next to the points of the first n if all runs have one."""
     from matplotlib.figure import Figure  # not pyplot: no window backend is needed
 
-    colors, ink = ("#257de0", "#f47230", "#00b894"), "#191919"
-    leading = {}  # sector: its momentum with the largest correlation length
-    for r in results:
-        if r["xi_largest_chi"] > leading.setdefault(str(r["two_Sz"]), r)["xi_largest_chi"]:
-            leading[str(r["two_Sz"])] = r
-    leading = list(leading.values())[:3]
-    fig = Figure(figsize=(4.6 * (len(leading) + 1), 4))
-    axes = fig.subplots(1, len(leading) + 1, squeeze=False)
-    for ax, first in zip(axes[0], leading):
-        shown = [(r, *fit) for r, fit in zip(results, fits)
-                 if all(str(r[key]) == str(first[key]) for key in ("two_Sz", "phase", "ring_K"))]
-        for color, (r, points, fit) in zip(colors, shown):
+    colors, markers, ink = ("#257de0", "#f47230", "#00b894"), "osD", "#191919"
+
+    def key(r):  # str: nan is equal to itself
+        return tuple(str(r[name]) for name in ("two_Sz", "phase", "ring_K"))
+
+    by_xi = list({key(r): r for r in sorted(results, key=lambda r: -r["xi_largest_chi"])}.values())
+    first_of_sector = list({str(r["two_Sz"]): r for r in reversed(by_xi)}.values())
+    others = [r for r in by_xi if not any(r is first for first in first_of_sector)]
+    panels = sorted((first_of_sector + others)[:3], key=lambda r: -r["xi_largest_chi"])
+    n_panels = len(panels) + 1
+    n_cols = 2 if n_panels == 4 else n_panels
+    n_rows = -(-n_panels // n_cols)
+    fig = Figure(figsize=(4.8 * n_cols, 4 * n_rows))
+    axes = fig.subplots(n_rows, n_cols, squeeze=False).ravel()
+    for ax, first in zip(axes, panels):
+        shown = [(r, *fit) for r, fit in zip(results, fits) if key(r) == key(first)]
+        for color, marker, (r, points, fit) in zip(colors, markers, shown):
             x = np.linspace(0, 1.05 * np.max(points[:, 0]), 200)
-            ax.plot(points[:, 0], points[:, 1], "o", color=color, ms=7, mec="white", label=rf"$n = {r['n']}$")
+            label = rf"$n = {r['n']}$"
+            if not np.isnan(r["eps_inf_linear"]):
+                label += rf": ${r['eps_inf_linear']:.3f} \pm {r['eps_inf_linear_95']:.3f}$"
+            ax.plot(points[:, 0], points[:, 1], marker, color=color, ms=7, mec="white", label=label)
             for name, style in (("linear", "--"), ("power", "-")):
                 eps_inf, _, a, b = fit[name]
                 if not np.isnan(eps_inf):
                     ax.plot(x, eps_inf + a * x ** b, style, color=color, lw=1.5)
+        points = shown[0][1]
+        if len(points) == len(chis):
+            for chi, (delta, eps) in zip(chis, points):
+                ax.annotate(rf"$\chi = {chi:.0f}$", (delta, eps), xytext=(-8, 5), textcoords="offset points", ha="right",
+                            fontsize=8, color="#666666")
         ax.axhline(0, color="#666666", lw=0.8)
         ax.set_xlim(left=0)
         ax.set_xlabel(r"$\delta = \epsilon_n - \epsilon_1$")
         ax.set_ylabel(r"$\epsilon_1 = 1/\xi$")
-        momentum = rf"phase ${first['phase'] / np.pi:.2f}\pi$"
-        if not np.isnan(first["ring_K"]):
-            momentum += rf", ring $K = {first['ring_K'] / np.pi:.2f}\pi$"
+        phase, K = (round(first[name] / np.pi, 2) + 0.0 for name in ("phase", "ring_K"))  # + 0.0: no -0.00
+        momentum = rf"phase ${phase:.2f}\pi$" + ("" if np.isnan(K) else rf", ring $K = {K:.2f}\pi$")
         sector = "" if np.isnan(first["two_Sz"]) else rf"$2S_z = {first['two_Sz']:.0f}$, "
+        if first["S"] == 0:
+            sector = "singlets, "
         ax.set_title(sector + momentum, color=ink, fontsize=10)
-        ax.plot([], [], "--", color="#666666", lw=1.5, label="linear")
-        ax.plot([], [], "-", color="#666666", lw=1.5, label="power law")
-        ax.legend(frameon=False)
-    ax = axes[0, -1]
+        ax.plot([], [], "--", color="#666666", lw=1.5, label=r"linear fit: $\epsilon_\infty$ $\pm$ 95%")
+        if any(not np.isnan(fit["power"][0]) for _, _, fit in shown):
+            ax.plot([], [], "-", color="#666666", lw=1.5, label="power law fit")
+        ax.legend(framealpha=1, edgecolor="none", fontsize=8, loc="lower right")
+    ax = axes[len(panels)]
     ax.plot(np.log(xi_max), S, "o", color=colors[0], ms=7, mec="white")
     if not np.isnan(c):
         const = np.mean(S - c / 6 * np.log(xi_max))
@@ -849,7 +966,7 @@ def _PlotCorrelationLengthExtrapolation(results, fits, xi_max, S, c, path):
     ax.set_xlabel(r"$\ln\xi$")
     ax.set_ylabel(r"$S$")
     ax.set_title(rf"$S = (c/6)\,\ln\xi$ + const: $c = {c:.2f}$", color=ink, fontsize=10)
-    for ax in axes[0]:
+    for ax in axes:
         ax.spines[["top", "right"]].set_visible(False)
     fig.tight_layout()
     fig.savefig(path, dpi=200, bbox_inches="tight")
@@ -1091,6 +1208,7 @@ def CollectPostProcessResults(parent_dir, post_process_type, output_path=None):
       site_energies:                    bulk_energy_collected.txt
                                         (dir_index J2 Delz energy_per_site bulk_energy_per_site)
       transfer_matrix_spectrum:         transfer_matrix_spectrum_collected.csv  (dir_index, TRANSFER_MATRIX_COLUMNS)
+      chirality:                        chirality_collected.txt  (dir_index, CHIRALITY_COLUMNS)
     (bulk_energy_per_site is nan for the Gutzwiller cases post-processed before it was added)
     The case directories are listed, in dir_index order, in <output_path>.dirs.txt.
     """
@@ -1106,6 +1224,8 @@ def CollectPostProcessResults(parent_dir, post_process_type, output_path=None):
         case_filename, default_output = DMRG_BULK_ENERGY_FILE, DMRG_BULK_ENERGY_COLLECTED_FILE
     elif post_process_type == TRANSFER_MATRIX_SPECTRUM:
         case_filename, default_output = TRANSFER_MATRIX_FILE, TRANSFER_MATRIX_COLLECTED_FILE
+    elif post_process_type == CHIRALITY:
+        case_filename, default_output = CHIRALITY_FILE, CHIRALITY_COLLECTED_FILE
     elif post_process_type == SPECIAL_POINTS_STRUCTURE_FACTOR:
         case_filename, default_output = SPECIAL_POINTS_FILE, "special_points_structure_factor.txt"
     elif post_process_type == SPIN_COMPONENTS_STRUCTURE_FACTOR:
@@ -1142,9 +1262,10 @@ def CollectPostProcessResults(parent_dir, post_process_type, output_path=None):
             rows.extend(np.concatenate([[ind_dir], row]) for row in data)
             header = "dir_index J2 Delz energy_per_site bulk_energy_per_site"
             continue
-        if post_process_type == TRANSFER_MATRIX_SPECTRUM:
+        if post_process_type in (TRANSFER_MATRIX_SPECTRUM, CHIRALITY):
             rows.extend(np.concatenate([[ind_dir], row]) for row in data)
-            header = " ".join(("dir_index",) + TRANSFER_MATRIX_COLUMNS)
+            columns = CHIRALITY_COLUMNS if post_process_type == CHIRALITY else TRANSFER_MATRIX_COLUMNS
+            header = " ".join(("dir_index",) + columns)
             continue
         names = _header_point_names(case_path)
         for ind_point in range(data.shape[0]):
@@ -1185,6 +1306,8 @@ def PostProcessResults(results_dir, post_process_type):
         CalculateSiteEnergies(results_dir)
     elif post_process_type == TRANSFER_MATRIX_SPECTRUM:
         CalculateTransferMatrixSpectrum(results_dir)
+    elif post_process_type == CHIRALITY:
+        CalculateChirality(results_dir)
     elif post_process_type == VIRTUAL_PARITY_DIR_NAMES:
         AddVirtualParityToDirNames(results_dir)
     elif post_process_type == DEFAULT_TAGS_DIR_NAMES:

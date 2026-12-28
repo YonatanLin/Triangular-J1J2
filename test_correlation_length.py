@@ -16,11 +16,12 @@ from tenpy.models.xxz_chain import XXZChain
 from tenpy.networks.mps import MPS
 from tenpy.networks.site import SpinHalfSite
 
+from iMPSBlocks import InjectiveMPS, NumberOfUnitEigenvalues
 from Main import BuildTriangularLattice
 from PostProcess import (CORRELATION_LENGTH_COLUMNS, CollectPostProcessResults, CorrelationLengthExtrapolation,
                          FitInverseCorrelationLength, IsSupportedPostProcessType, PostProcessResults,
                          TRANSFER_MATRIX_COLUMNS, TRANSFER_MATRIX_FILE, TRANSFER_MATRIX_SPECTRUM,
-                         TransferMatrixSpectrum, _FirstNonDegenerate, _InjectiveMPS, _NumberOfUnitEigenvalues)
+                         TransferMatrixSpectrum, _FirstNonDegenerate)
 
 J, EPS, PHASE, K, QUALITY = 1, 4, 3, 5, 6  # columns of TransferMatrixSpectrum
 
@@ -120,7 +121,7 @@ def test_copies_of_a_state(tmp_path, theta):
     assert np.sum(spectrum[:, EPS] < 2e-5) == 3  # of 4 = 2^2, besides the trivial one: the bug
     np.testing.assert_allclose(spectrum[3:7, EPS], expected[0, EPS], atol=1e-4)  # 4 times each of the others
 
-    single = _InjectiveMPS(copies)
+    single = InjectiveMPS(copies)
     assert single.chi[0] == psi.chi[0]
     assert abs(single.entanglement_entropy(bonds=[0])[0] - psi.entanglement_entropy(bonds=[0])[0]) < 1e-6
     assert abs(abs(single.overlap(psi, understood_infinite=True)) - 1) < 1e-6
@@ -150,7 +151,7 @@ def test_many_copies(n_copies, theta):
     weights = 0.5 ** np.array([*range(1, n_copies), n_copies - 1])
     S = psi.entanglement_entropy(bonds=[0])[0]
     assert abs(copies.entanglement_entropy(bonds=[0])[0] - S + np.sum(weights * np.log(weights))) < 1e-9
-    single = _InjectiveMPS(copies)
+    single = InjectiveMPS(copies)
     assert single.chi[0] == psi.chi[0]
     assert abs(single.entanglement_entropy(bonds=[0])[0] - S) < 1e-6
     assert abs(abs(single.overlap(psi, understood_infinite=True)) - 1) < 1e-6
@@ -159,11 +160,29 @@ def test_many_copies(n_copies, theta):
 def test_superposition_of_different_states():
     """Two states: 2 eigenvalues 1, one state is kept. A single state is returned as it is."""
     psi_1, psi_2 = _random_state(0)[0], _random_state(1)[0]
-    assert _InjectiveMPS(psi_1) is psi_1
-    single = _InjectiveMPS(_direct_sum(psi_1, psi_2))
+    assert InjectiveMPS(psi_1) is psi_1
+    single = InjectiveMPS(_direct_sum(psi_1, psi_2))
     assert single.chi[0] == psi_1.chi[0]
     overlaps = [abs(single.overlap(psi, understood_infinite=True)) for psi in (psi_1, psi_2)]
     assert abs(max(overlaps) - 1) < 1e-6 and min(overlaps) < 0.9
+
+
+def test_two_eigenvalues_exactly_1():
+    """
+    A complex state and its conjugate (two chiralities) in a real iMPS: two eigenvalues exactly 1. The eigensolver finds one
+    of them unless the trivial one is removed, and the iMPS would pass for a single state.
+    """
+    psi = _random_state(0)[0]
+    Bs = []
+    for i in range(psi.L):
+        x, y = [psi.get_B(i).unary_blockwise(part) for part in (np.real, np.imag)]
+        Bs.append(npc.grid_concat([[x, -1 * y], [y, x]], axes=["vL", "vR"]))  # x + i y and x - i y
+    S = [np.tile(psi.get_SL(i), 2) / np.sqrt(2) for i in (0, 1, 0)]
+    both = MPS(psi.sites, Bs, S, bc="infinite", form="B", unit_cell_width=psi.unit_cell_width)
+    assert both.dtype.kind == "f"
+    single = InjectiveMPS(both)
+    assert single.chi == psi.chi and single.dtype.kind == "c"
+    np.testing.assert_allclose(TransferMatrixSpectrum(single, 2)[:, EPS], TransferMatrixSpectrum(psi, 2)[:, EPS], atol=1e-5)
 
 
 def test_states_permuted_by_the_translation(capsys):
@@ -176,18 +195,18 @@ def test_states_permuted_by_the_translation(capsys):
     one = npc.diag(1.0, psi_1.get_B(0).get_leg("vL"), labels=["vL", "vR"])
     swap = npc.grid_concat([[None, one], [one, None]], axes=["vL", "vR"])
     psi.set_B(psi.L - 1, npc.tensordot(psi.get_B(psi.L - 1), swap, axes=["vR", "vL"]), form="B")
-    assert _InjectiveMPS(psi) is psi
+    assert InjectiveMPS(psi) is psi
     assert "could not separate the blocks" in capsys.readouterr().out
 
 
 def test_number_of_unit_eigenvalues(tmp_path):
-    assert _NumberOfUnitEigenvalues([3.02e-6, 3.02e-6, 5.29e-6, 0.636, 0.636]) == 3  # of the YC6 run
-    assert _NumberOfUnitEigenvalues([0.0, -1e-15, 0.5]) == 2
-    assert _NumberOfUnitEigenvalues([5e-4, 1.1e-3, 1.5e-3]) == 0  # a long correlation length
-    assert _NumberOfUnitEigenvalues([0.2, 0.4]) == 0
-    assert _NumberOfUnitEigenvalues([]) == 0
-    assert _NumberOfUnitEigenvalues([1e-6] * 12) == 12  # the end of the group is not seen
-    # a table saved before _InjectiveMPS is left out of the extrapolation
+    assert NumberOfUnitEigenvalues([3.02e-6, 3.02e-6, 5.29e-6, 0.636, 0.636]) == 3  # of the YC6 run
+    assert NumberOfUnitEigenvalues([0.0, -1e-15, 0.5]) == 2
+    assert NumberOfUnitEigenvalues([5e-4, 1.1e-3, 1.5e-3]) == 0  # a long correlation length
+    assert NumberOfUnitEigenvalues([0.2, 0.4]) == 0
+    assert NumberOfUnitEigenvalues([]) == 0
+    assert NumberOfUnitEigenvalues([1e-6] * 12) == 12  # the end of the group is not seen
+    # a table saved before InjectiveMPS is left out of the extrapolation
     table = np.zeros((4, len(TRANSFER_MATRIX_COLUMNS)))
     table[:, TRANSFER_MATRIX_COLUMNS.index("inverse_xi")] = [3e-6, 3e-6, 5e-6, 0.6]
     np.savetxt(tmp_path / TRANSFER_MATRIX_FILE, table)

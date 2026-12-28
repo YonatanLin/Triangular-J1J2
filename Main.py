@@ -30,6 +30,7 @@ from tenpy import networks
 from tenpy import MPSEnvironment
 import threading
 import time
+from iMPSBlocks import CutBlocks
 from ClusterInputConfigurations import optional_bool, parse_bool
 from ResultsIO import LoadLattice, LoadPsi, MPS_LATTICE_FILE
 from WaveFunctionProperties import (plot_scalar_spin_chirality, compute_structure_factor_grid,
@@ -1126,6 +1127,20 @@ def RampDisabled(ramp):
     return optional_bool(str(ramp)) is False
 
 
+CUT_BLOCKS_DIR_TAG = "_cut"  # at the end of the case directory name of a run with cut_blocks
+
+
+def ResolveCutBlocks(cut_blocks, initial_state, bc_MPS):
+    """ whether a J1J2 DMRG run cuts its initial state to one copy (iMPSBlocks.CutBlocks): cut_blocks is a bool, None
+        (the default, False) or one of them as an input file string. A ValueError unless it is an iMPS from file """
+    if not optional_bool(str(cut_blocks)):
+        return False
+    if not initialStateFromFile(initial_state) or bc_MPS != "infinite":
+        raise ValueError(f"cut_blocks is for an infinite MPS that starts from file, not for a {bc_MPS} one from "
+                         f"{initial_state}")
+    return True
+
+
 # the isotropic (Heisenberg) Delz, which the case directory names leave out (J1J2ParamsDirName, CreateOverlapsCaseDir)
 DEFAULT_DELZ = 1.0
 # _Delz_<Delz> of a case directory name; a number, so that the scan_Delz_ of an overlaps scan of Delz doesn't match
@@ -1176,10 +1191,10 @@ def J1e2FromDirName(name):
 
 
 def J1J2ParamsDirName(bc_MPS, initial_state, conserve, J2, chi, max_sweeps, norm_magz, Delz=1.0, mixer=None,
-                      ramp=None, J1_e2=None):
+                      ramp=None, J1_e2=None, cut_blocks=None):
     """ the lattice independent part of the J1J2 DMRG case directory name (mixer=None and ramp=None are the
         defaults, True; Delz is left out if IsDefaultDelz, see DelzFromDirName; J1_e2 is None for the isotropic model,
-        see ResolveJ1e2 and J1e2FromDirName) """
+        see ResolveJ1e2 and J1e2FromDirName; cut_blocks: see ResolveCutBlocks) """
     params_dir = f"{bc_MPS}_init_{initial_state}_conserve_{conserve}_J2_{J2}"
     if not IsDefaultDelz(Delz):
         params_dir += f"_Delz_{Delz}"
@@ -1196,6 +1211,8 @@ def J1J2ParamsDirName(bc_MPS, initial_state, conserve, J2, chi, max_sweeps, norm
     if float(norm_magz) > 1e-15:
         norm_magz_float = float(norm_magz)
         params_dir += f"_magz_{norm_magz_float:.4f}"
+    if ResolveCutBlocks(cut_blocks, initial_state, bc_MPS):
+        params_dir += CUT_BLOCKS_DIR_TAG
     return params_dir + "/"
 
 
@@ -1209,18 +1226,18 @@ def TriangularGeometryDirName(Lx, Ly, bc, geometry, remove_sites=None):
 
 
 def TriangularJ1J2CaseDirName(Lx, Ly, bc, bc_MPS, initial_state, conserve, J2, geometry, chi, max_sweeps, norm_magz,
-                              Delz=1.0, mixer=None, ramp=None, remove_sites=None, J1_e2=None):
+                              Delz=1.0, mixer=None, ramp=None, remove_sites=None, J1_e2=None, cut_blocks=None):
     """ (geometry dir, params dir); ResolveJ1e2 validates J1_e2 here, before any job is sent """
     geometry_dir = TriangularGeometryDirName(Lx, Ly, bc, geometry, remove_sites)
     return geometry_dir, J1J2ParamsDirName(bc_MPS, initial_state, conserve, J2, chi, max_sweeps, norm_magz, Delz,
-                                           mixer, ramp, ResolveJ1e2(J1_e2, geometry))
+                                           mixer, ramp, ResolveJ1e2(J1_e2, geometry), cut_blocks)
 
 
 def KagomeJ1J2CaseDirName(Lx, Ly, bc, bc_MPS, initial_state, conserve, J2, chi, max_sweeps, norm_magz, Delz=1.0,
-                          mixer=None, ramp=None):
+                          mixer=None, ramp=None, cut_blocks=None):
     geometry_dir = f"Kagome_Lx_{Lx}_Ly_{Ly}_bc_{BcDirString(bc)}/"
     return geometry_dir, J1J2ParamsDirName(bc_MPS, initial_state, conserve, J2, chi, max_sweeps, norm_magz, Delz,
-                                           mixer, ramp)
+                                           mixer, ramp, cut_blocks=cut_blocks)
 
 
 def CreateDMRGCaseDir(main_results_dir, geometry_dir, params_dir):
@@ -1231,18 +1248,19 @@ def CreateDMRGCaseDir(main_results_dir, geometry_dir, params_dir):
 
 def CreateTriangularCaseDir(main_results_dir, Lx, Ly, bc, bc_MPS, initial_state, conserve, J2, geometry,
                             chi_max=None, max_sweeps=None, norm_magz=0.0, Delz=1.0, mixer=None, ramp=None,
-                            remove_sites=None, J1_e2=None):
+                            remove_sites=None, J1_e2=None, cut_blocks=None):
     return CreateDMRGCaseDir(main_results_dir,
                              *TriangularJ1J2CaseDirName(Lx, Ly, bc, bc_MPS, initial_state, conserve, J2, geometry,
                                                         chi_max, max_sweeps, norm_magz, Delz, mixer, ramp,
-                                                        remove_sites, J1_e2))
+                                                        remove_sites, J1_e2, cut_blocks))
 
 
 def CreateKagomeCaseDir(main_results_dir, Lx, Ly, bc, bc_MPS, initial_state, conserve, J2,
-                        chi_max=None, max_sweeps=None, norm_magz=0.0, Delz=1.0, mixer=None, ramp=None):
+                        chi_max=None, max_sweeps=None, norm_magz=0.0, Delz=1.0, mixer=None, ramp=None,
+                        cut_blocks=None):
     return CreateDMRGCaseDir(main_results_dir,
                              *KagomeJ1J2CaseDirName(Lx, Ly, bc, bc_MPS, initial_state, conserve, J2, chi_max,
-                                                    max_sweeps, norm_magz, Delz, mixer, ramp))
+                                                    max_sweeps, norm_magz, Delz, mixer, ramp, cut_blocks))
 
 
 def AddFluxXYCoupling(model, J_xy, u1, u2, dx, theta, couplings_list):
@@ -1547,7 +1565,7 @@ class DMRGLatticeSpec:
         return {}
 
     def case_dir(self, main_results_dir, Lx, Ly, bc, bc_MPS, initial_state, conserve, J2, chi_max, max_sweeps,
-                 norm_magz, Delz, mixer=None, ramp=None):
+                 norm_magz, Delz, mixer=None, ramp=None, cut_blocks=None):
         """ creates the results directory """
         raise NotImplementedError
 
@@ -1582,10 +1600,10 @@ class TriangularDMRGSpec(DMRGLatticeSpec):
                 "stripe120": lambda lat: GenerateStripeOrderedState(lat, angle=120)}
 
     def case_dir(self, main_results_dir, Lx, Ly, bc, bc_MPS, initial_state, conserve, J2, chi_max, max_sweeps,
-                 norm_magz, Delz, mixer=None, ramp=None):
+                 norm_magz, Delz, mixer=None, ramp=None, cut_blocks=None):
         return CreateTriangularCaseDir(main_results_dir, Lx, Ly, bc, bc_MPS, initial_state, conserve, J2,
                                        self.geometry, chi_max, max_sweeps, norm_magz, Delz, mixer, ramp,
-                                       self.remove_sites, self.J1_e2)
+                                       self.remove_sites, self.J1_e2, cut_blocks)
 
 
 class KagomeDMRGSpec(DMRGLatticeSpec):
@@ -1608,9 +1626,9 @@ class KagomeDMRGSpec(DMRGLatticeSpec):
         PlotKagomeBrillouinZone(ax)
 
     def case_dir(self, main_results_dir, Lx, Ly, bc, bc_MPS, initial_state, conserve, J2, chi_max, max_sweeps,
-                 norm_magz, Delz, mixer=None, ramp=None):
+                 norm_magz, Delz, mixer=None, ramp=None, cut_blocks=None):
         return CreateKagomeCaseDir(main_results_dir, Lx, Ly, bc, bc_MPS, initial_state, conserve, J2, chi_max,
-                                   max_sweeps, norm_magz, Delz, mixer, ramp)
+                                   max_sweeps, norm_magz, Delz, mixer, ramp, cut_blocks)
 
 
 def TriangularJ1J2DMRG(Lx, Ly, bc, bc_MPS, geometry="YC", remove_sites=None, J1_e2=DEFAULT_J1_E2, **kwargs):
@@ -1627,11 +1645,16 @@ def KagomeJ1J2DMRG(Lx, Ly, bc, bc_MPS, **kwargs):
 
 
 def J1J2DMRG(spec, Lx, Ly, bc, bc_MPS, conserve=True, initial_state="Random", J2=0.0,
-             chi_max=None, initial_psi_dir=None, max_sweeps=None, norm_magz=0.0, Delz=1.0, mixer=None, ramp=None):
+             chi_max=None, initial_psi_dir=None, max_sweeps=None, norm_magz=0.0, Delz=1.0, mixer=None, ramp=None,
+             cut_blocks=None):
     """ DMRG of the XXZ J1J2 Heisenberg model (GenerateJ1J2SpinModel) on the lattice of spec, a DMRGLatticeSpec.
         mixer: the DMRG 'mixer' parameter, None for the default of default_dmrg_params (True)
         ramp: None / True for the default chi ramp (chi_list of ChangeChiInDMRGParams), False to start at chi_max from
-              the first sweep (an initial state from file always starts at chi_max) """
+              the first sweep (an initial state from file always starts at chi_max)
+        cut_blocks: True to start from one copy of the state if the iMPS from file is several copies of it
+              (iMPSBlocks.CutBlocks), each with a part of the bond dimension; an error if these are different states.
+              The copy is saved as psi_initial.pkl. None / False: from the state as it is """
+    cut_blocks = ResolveCutBlocks(cut_blocks, initial_state, bc_MPS)
     if isinstance(bc, str):
         bc_parsed = bc.split("-")
         bc = (bc_parsed[0], bc_parsed[1])
@@ -1639,7 +1662,7 @@ def J1J2DMRG(spec, Lx, Ly, bc, bc_MPS, conserve=True, initial_state="Random", J2
     if local:
         main_results_dir = glob_results_dir + spec.local_results_dir_name
         results_dir = spec.case_dir(main_results_dir, Lx, Ly, bc, bc_MPS, initial_state, conserve, J2, chi_max,
-                                    max_sweeps, norm_magz, Delz, mixer, ramp)
+                                    max_sweeps, norm_magz, Delz, mixer, ramp, cut_blocks)
     else:
         results_dir = "./"
 
@@ -1672,6 +1695,16 @@ def J1J2DMRG(spec, Lx, Ly, bc, bc_MPS, conserve=True, initial_state="Random", J2
             plt.show()
 
     psi = GetLatticeInitialState(initial_state, lat, initial_psi_dir, abs_magz, spec.ordered_initial_states())
+    is_cut = False
+    if cut_blocks:
+        psi_from_file, psi = psi, CutBlocks(psi)
+        is_cut = psi is not psi_from_file
+        if is_cut:
+            print(f"cut the initial state: {psi_from_file.dtype} -> {psi.dtype}, bond dimension "
+                  f"{max(psi_from_file.chi)} -> {max(psi.chi)}, energy "
+                  f"{J1J2_model.H_MPO.expectation_value(psi_from_file)} -> {J1J2_model.H_MPO.expectation_value(psi)}")
+            CheckInitialStateMagnetization(psi, f"{initial_state} after the cut", abs_magz, site)
+        del psi_from_file
    
     dmrg_params = copy.deepcopy(default_dmrg_params)
 
@@ -1700,7 +1733,7 @@ def J1J2DMRG(spec, Lx, Ly, bc, bc_MPS, conserve=True, initial_state="Random", J2
     if initialStateFromFile(initial_state):
         with open("psi_initial_dir.txt", 'w') as f:
             f.write(initial_psi_dir)
-    else:
+    if is_cut or not initialStateFromFile(initial_state):
         with open(results_dir + 'psi_initial' + ".pkl", 'wb') as f:
             pickle.dump(psi, f)
 

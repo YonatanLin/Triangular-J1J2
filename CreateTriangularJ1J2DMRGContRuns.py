@@ -1,4 +1,4 @@
-from Main import CreateTriangularCaseDir, DEFAULT_DELZ, DEFAULT_J1_E2, MixerDisabled
+from Main import CUT_BLOCKS_DIR_TAG, DEFAULT_DELZ, DEFAULT_J1_E2, MixerDisabled, ResolveCutBlocks
 from ClusterInputConfigurations import dmrg_input_params, optional_bool
 import argparse
 from pathlib import Path
@@ -7,7 +7,8 @@ import os
 
 
 def AddTriangularCaseDirsToCondorCases(main_results_dir, condor_cases_file="condor_cases.txt", chi_input=None,
-        max_sweeps_input=None, mixer_input=False, only=None, root_dir=None):
+        max_sweeps_input=None, mixer_input=False, only=None, root_dir=None,
+        cut_blocks=False):
     """
         condor cases continuing the DMRG runs of main_results_dir (initial_state from_file, starting from their
         psi_gs.pkl) in cont_ directories next to them.
@@ -19,6 +20,8 @@ def AddTriangularCaseDirsToCondorCases(main_results_dir, condor_cases_file="cond
         root_dir: the directory main_results_dir is relative to in initial_psi_dir (default the working directory,
                   i.e. run this from the cluster root dir); the cont_ directories are created relative to the working
                   directory in any case.
+        cut_blocks: cut the initial states that are several copies of a state to one of them, see
+                    Main.J1J2DMRG; infinite MPS only. _cut at the end of the continuation's directory name.
     """
     # Main.TriangularGeometryDirName: _rm_<remove_sites> after the geometry if sites are removed
     geometry_re = re.compile(r"^Lx_(.+)_Ly_(.+)_bc_([op]{2})_(YC|XC)(?:_rm_(.+))?$")
@@ -83,6 +86,11 @@ def AddTriangularCaseDirsToCondorCases(main_results_dir, condor_cases_file="cond
                     cont_folder = cont_folder.replace(f"_maxsweeps_{max_sweeps}", f"_maxsweeps_{max_sweeps}_mix_0", 1)
                 elif not MixerDisabled(mixer) and no_mixer:
                     cont_folder = cont_folder.replace("_mix_0", "", 1)
+                # Main.J1J2ParamsDirName: _cut at the end (that of the original run is not of the continuation)
+                cont_folder = cont_folder.rstrip("/").removesuffix(CUT_BLOCKS_DIR_TAG)
+                if ResolveCutBlocks(cut_blocks, "from_file", bc_MPS):
+                    cont_folder += CUT_BLOCKS_DIR_TAG
+                cont_folder += "/"
                 Path(cont_folder).mkdir(parents=True, exist_ok=True)
                 case_folder_absolute = str(root_dir).rstrip("/") + "/" + case_folder
                 row = {
@@ -104,6 +112,7 @@ def AddTriangularCaseDirsToCondorCases(main_results_dir, condor_cases_file="cond
                     "ramp": ramp,
                     "remove_sites": remove_sites,
                     "J1_e2": J1_e2,
+                    "cut_blocks": bool(cut_blocks),
                 }
                 input_for_condor.write(" ".join(str(row[field[0]]) for field in dmrg_input_params) + f" {cont_folder}\n")
                 n_cases += 1
@@ -127,8 +136,10 @@ if __name__ == "__main__":
     parser.add_argument("--only", nargs="+", default=None,
                         help="continue only the cases whose <geometry dir>/<params dir> contains one of these")
     parser.add_argument("--root_dir", default=None, help="prefix of initial_psi_dir (default: the working directory)")
+    parser.add_argument("--cut_blocks", action="store_true",
+                        help="start from a single copy of the state if the iMPS is several copies of it")
     parser.add_argument("--condor_cases_file", default="condor_cases.txt")
     args = parser.parse_args()
     AddTriangularCaseDirsToCondorCases(args.main_results_dir, condor_cases_file=args.condor_cases_file,
                                        chi_input=args.chi, max_sweeps_input=args.max_sweeps, mixer_input=args.mixer,
-                                       only=args.only, root_dir=args.root_dir)
+                                       only=args.only, root_dir=args.root_dir, cut_blocks=args.cut_blocks)

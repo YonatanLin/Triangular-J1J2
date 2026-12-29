@@ -30,7 +30,8 @@ SUPPORTED_POST_PROCESS_TYPES = {ENTANGLEMENT_ENTROPY, SPECIAL_POINTS_STRUCTURE_F
 # iMPS on a window of Lx columns, in the subdir spin_correlations_Lx_<Lx> of the case dir (CalculateSpinCorrelationsLx)
 SPIN_CORRELATIONS_LX = "spin_correlations_Lx"
 SPIN_CORRELATIONS_LX_TYPE = re.compile(rf"{SPIN_CORRELATIONS_LX}_(\d+)")
-# chirality_correlations_Lx_<Lx>: likewise the correlations of the scalar chirality (CalculateChiralityCorrelations)
+# chirality_correlations_Lx_<Lx>: likewise the correlations of the scalar chirality, also of the Lx central columns of a
+# finite MPS (CalculateChiralityCorrelations)
 CHIRALITY_CORRELATIONS_LX = "chirality_correlations_Lx"
 CHIRALITY_CORRELATIONS_LX_TYPE = re.compile(rf"{CHIRALITY_CORRELATIONS_LX}_(\d+)")
 # run once on the parent dir of the cases (one condor job), not per case
@@ -715,9 +716,12 @@ def CalculateChirality(results_dir, psi_filename=None):
 def CalculateChiralityCorrelations(results_dir, Lx, psi_filename=None):
     """
     The correlations of the scalar chirality of the elementary triangles (ChiralityCorrelations.ChiralityCorrelations) of the
-    iMPS of the DMRG or Gutzwiller case dir results_dir (YC cylinder), of the triangles of its unit cell with those of Lx
-    columns, a multiple of its columns. The iMPS is not separated into blocks: the correlations are the average of those of
-    the blocks, the same for copies of a state. The connected part of a single state decays with the distance. If it goes
+    MPS of the DMRG or Gutzwiller case dir results_dir (YC cylinder). iMPS: of the triangles of its unit cell with those of
+    Lx columns, a multiple of its columns. Finite MPS: of the first two of the Lx central columns of triangles, Lx even, with
+    those of all of them. A cylinder of N columns of sites has N - 1 columns of triangles: Lx < N, and better well below it,
+    to stay away from the open ends. In both cases the distances are up to Lx minus the two (unit cell) columns.
+    An iMPS is not separated into blocks: the correlations are the average of those of the blocks, the same for copies of a
+    state. The connected part of a single state decays with the distance. If it goes
     to a constant the iMPS is a sum of states of different chirality, e.g. Psi + Psi*, a real iMPS with <chi> = 0; for a
     state of a definite chirality only the correlation itself goes to a constant, <chi>^2.
     Saves in results_dir/chirality_correlations_Lx_<Lx>/:
@@ -727,17 +731,18 @@ def CalculateChiralityCorrelations(results_dir, Lx, psi_filename=None):
     """
     import matplotlib.pyplot as plt
     from ChiralityCorrelations import (ChiralityCorrelations, ChiralityCorrelationsVsDistance, DISTANCE_COLUMNS,
-                                       PAIRS_COLUMNS)
+                                       FINITE_CELL_COLUMNS, PAIRS_COLUMNS)
 
     print(results_dir)
     psi = LoadPsi(results_dir, psi_filename)
-    assert psi.bc == "infinite", f"chirality correlations are for an iMPS, {results_dir} has a finite MPS"
     lat = _mps_lattice(psi, results_dir)
     assert lat.dim == 2 and len(lat.unit_cell) == 1, "the triangles are those of the YC triangular lattice"
-    Lx_unitcell = lat.Ls[0]
-    assert Lx % Lx_unitcell == 0 and Lx > Lx_unitcell, \
-        f"Lx = {Lx} is not a multiple (at least twice) of the {Lx_unitcell} columns of the iMPS unit cell"
-    triangles, chirality, correlations = ChiralityCorrelations(psi, lat, Lx // Lx_unitcell)
+    if psi.bc == "infinite":
+        Lx_cell, cell = lat.Ls[0], "columns of the iMPS unit cell"
+    else:
+        Lx_cell, cell = FINITE_CELL_COLUMNS, "columns of the reference triangles"
+    assert Lx % Lx_cell == 0 and Lx > Lx_cell, f"Lx = {Lx} is not a multiple (at least twice) of the {Lx_cell} {cell}"
+    triangles, chirality, correlations = ChiralityCorrelations(psi, lat, Lx // Lx_cell)
     pairs, by_distance = ChiralityCorrelationsVsDistance(triangles, chirality, correlations, lat)
 
     out_dir = _normalize_results_dir(results_dir) / f"{CHIRALITY_CORRELATIONS_LX}_{Lx}"

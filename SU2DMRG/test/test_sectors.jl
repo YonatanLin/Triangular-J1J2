@@ -45,6 +45,20 @@ Random.seed!(20261128)  # the random initial states
     @test C[1:N, 1:N] ≈ C[(N + 1):(2N), (N + 1):(2N)] atol = 1e-10
     inside = [(i, j, w) for (i, j, w) in geom.bonds_nn if j <= Nc]
     @test [C[i, j] for (i, j, _) in inside] ≈ bond_energies(ψ, inside) atol = 1e-6
+    # the bond energies against MPSKit's expectation_value, which divides by the norm; and with the correlations C at
+    # hand, also on a window too small for some of the bonds
+    bonds = [geom.bonds_nn; geom.bonds_nnn]
+    SS = SU2DMRG.spin_exchange()
+    e = [real(expectation_value(ψ, (i, j) => SS)) for (i, j, _) in bonds]
+    @test bond_energies(ψ, bonds) ≈ e atol = 1e-6
+    @test bond_energies(ψ, bonds; C=C) ≈ e atol = 1e-6
+    @test any(j > N for (_, j, _) in bonds) && any(j <= N for (_, j, _) in bonds)
+    @test bond_energies(ψ, bonds; C=C[1:N, 1:N]) ≈ e atol = 1e-6
+    # the stage's energy (from the environments of the IDMRG2) and correlation lengths against new ones
+    @test energy_per_site_mpo(ψ, j1j2_hamiltonian(geom, J2), geom) ≈ log[end].E atol = 1e-10
+    @test ξ.S0 ≈ log[end].xi_S0 rtol = 1e-6
+    @test ξ.S1 ≈ log[end].xi_S1 rtol = 1e-6
+    @test ξ.S1 ≈ N * correlation_length(ψ; sector=SU2Irrep(1)) rtol = 1e-6
 end
 
 @testset "correlation lengths of a single multiplet MPS" begin

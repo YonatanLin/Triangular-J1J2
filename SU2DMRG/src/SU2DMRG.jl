@@ -236,7 +236,7 @@ function sector_correlation_length(ψ::InfiniteMPS, j)
     dim(fuse(V * V'), sector) == 0 && return 0.0
     spectrum = MPSKit.transfer_spectrum(ψ; sector=sector)
     any(λ -> abs(λ) < 1 - 1e-12, spectrum) || return 0.0
-    return length(ψ) * correlation_length(ψ; sector=sector)
+    return length(ψ) * correlation_length(spectrum)  # of this spectrum: with ψ MPSKit would compute it again
 end
 
 # ---------------------------------------------------------------------------------------------------------------- #
@@ -263,15 +263,28 @@ function spin_correlations(ψ, N::Int)
     return C
 end
 
-"⟨S_i.S_j⟩ of every bond in bonds"
-function bond_energies(ψ, bonds)
+"""
+⟨S_i.S_j⟩ of every bond (i, j, _), i < j, in bonds. C: the spin_correlations(ψ, N) if at hand, read for the bonds inside
+their N sites. The others are computed with one pass to the right per site i (MPSKit's correlator, as spin_correlations),
+not with MPSKit's expectation_value: for an infinite MPS it divides by dot(ψ, ψ) (= 1), an eigenvalue problem of the
+transfer matrix for every bond (9 hours for the 108 bonds of YC9 at D = 18000).
+"""
+function bond_energies(ψ, bonds; C=nothing)
+    N = isnothing(C) ? 0 : size(C, 1)
+    last_partner = Dict{Int,Int}()  # site i -> its last partner j, of the bonds that are not in C
+    for (i, j, _) in bonds
+        @assert i < j "bond ($i, $j): i < j expected"
+        j <= N || (last_partner[i] = max(get(last_partner, i, 0), j))
+    end
     SS = spin_exchange()
-    return [real(expectation_value(ψ, (i, j) => SS)) for (i, j, _) in bonds]
+    computed = Dict(i => real.(correlator(ψ, SS, i, (i + 1):j_last)) for (i, j_last) in last_partner)
+    return Float64[j <= N ? C[i, j] : computed[i][j - i] for (i, j, _) in bonds]
 end
 
-function energy_per_site(ψ, geom::Geometry, J2::Real)
-    e_nn = bond_energies(ψ, geom.bonds_nn)
-    e_nnn = bond_energies(ψ, geom.bonds_nnn)
+"(energy per site, ⟨S_i.S_j⟩ of the nn bonds, of the nnn bonds), from the bonds of geom; C: see bond_energies"
+function energy_per_site(ψ, geom::Geometry, J2::Real; C=nothing)
+    e_nn = bond_energies(ψ, geom.bonds_nn; C=C)
+    e_nnn = bond_energies(ψ, geom.bonds_nnn; C=C)
     w_nn = [b[3] for b in geom.bonds_nn]
     w_nnn = [b[3] for b in geom.bonds_nnn]
     return (sum(w_nn .* e_nn) + J2 * sum(w_nnn .* e_nnn)) / geom.N_sites, e_nn, e_nnn
@@ -279,10 +292,11 @@ end
 
 """
 energy per site from the MPO; for an infinite MPS MPSKit gives the energy of each site of the unit cell (each
-bond assigned to one of its sites), summed here over the unit cell
+bond assigned to one of its sites), summed here over the unit cell. envs: the environments of ψ and H (by default
+computed here, for an infinite MPS a heavy step)
 """
-function energy_per_site_mpo(ψ, H, geom::Geometry)
-    return real(sum(expectation_value(ψ, H))) / geom.N_sites
+function energy_per_site_mpo(ψ, H, geom::Geometry, envs=environments(ψ, H))
+    return real(sum(expectation_value(ψ, H, envs))) / geom.N_sites
 end
 
 "multiplets (SU(2) bond dimension) and U(1) equivalent dimension of each virtual bond"
@@ -460,7 +474,8 @@ function run_infinite_dmrg(geom::Geometry, J2::Real; D_list=[50, 100, 200], svd_
             end
         end
         t, t_gc = stats.time, stats.gctime
-        E = energy_per_site_mpo(ψ, H, geom)
+        # idmrg2_logged solved envs for its final ψ; those of VUMPS are only up to its looser tolerance
+        E = vumps ? energy_per_site_mpo(ψ, H, geom) : energy_per_site_mpo(ψ, H, geom, envs)
         Dmult, Du1 = bond_dimensions(ψ)
         ξ = correlation_lengths(ψ)
         mem = maxrss_MB()

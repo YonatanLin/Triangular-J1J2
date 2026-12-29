@@ -58,9 +58,13 @@ end
         r3 = read_results(out)
         @test stage_Ds(r3) == [24]
 
-        # all stages done: nothing runs again, unless --fresh
+        # all stages done: nothing runs again and the state is not written again, unless --fresh
+        psi_time = mtime(joinpath(out, "psi.jld2"))
         main([finite, "0.1", out, "--D", "24", "--iters", "2"])
-        @test read_results(out).stages == r3.stages
+        r4 = read_results(out)
+        @test r4.stages == r3.stages && r4.status == "done"
+        @test r4.E_per_site ≈ r3.E_per_site atol = 1e-12
+        @test mtime(joinpath(out, "psi.jld2")) == psi_time
         main([finite, "0.1", out, "--D", "24", "--iters", "2", "--fresh"])
         r5 = read_results(out)
         @test stage_Ds(r5) == [24] && r5.stages[1].time != r3.stages[1].time
@@ -83,9 +87,22 @@ end
         @test r.E_per_site ≈ r.stages[end].E atol = 1e-8
         ψ = JLD2.load(joinpath(out, "psi.jld2"), "psi")
         @test ψ isa InfiniteMPS && mps_sector(ψ) == 1
+        # the saved state is the one of the final results
+        @test energy_per_site(ψ, load_geometry(infinite), -0.02)[1] ≈ r.E_per_site atol = 1e-10
+        ξ = correlation_lengths(ψ)
+        @test ξ.S0 ≈ r.correlation_lengths_sites.S0 rtol = 1e-6
+        @test ξ.S1 ≈ r.correlation_lengths_sites.S1 rtol = 1e-6
         u1 = JSON3.read(read(joinpath(out, "u1", "u1_mps.json"), String))
         @test u1.bc == "infinite" && u1.N_sites == 24
         @test all(isodd, u1.bonds[1].block_charges)  # sector 1: half integer spins on bond 0
+
+        # rerun with all stages done: the correlation lengths of the stages in results.json; --no_corr: the bond energies
+        # without the correlations
+        main([infinite, "-0.02", out, "--D", "8,16", "--iters", "1", "--sector", "1", "--no_corr", "--no_u1"])
+        r_again = read_results(out)
+        @test r_again.status == "done" && r_again.correlation_lengths_sites == r.correlation_lengths_sites
+        @test r_again.SS_nn ≈ r.SS_nn atol = 1e-10
+        @test r_again.SS_nnn ≈ r.SS_nnn atol = 1e-10
 
         # a new run from that state keeps its sector (not the --sector default 0)
         out_init = joinpath(dir, "from_init")

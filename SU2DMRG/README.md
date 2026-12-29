@@ -78,7 +78,9 @@ julia --project=. -t 4 run_su2_dmrg.jl yc6.json 0.125 out --D 200,500 --iters 20
    setting of `BenchmarkSU2Threads.sh` (YC6x24, J2 = 0.125, D = 2000, one sweep on 16 cpus: OpenBLAS 6776 s, MKL
    3441 s, MKL with 8 GC threads 2338 s; with 8 cpus 2560 s, with 4 cpus 3860 s).
 
-Each case directory gets `psi.jld2` and `results.json` after every stage. At the end the julia run writes
+Each case directory gets `psi.jld2` and `results.json` after every stage. `psi.jld2` of the last stage is the final
+state; `results.json` keeps `"status": "running"` until the correlations and the bond energies (read from them) are
+done. At the end the julia run writes
 `spin_corr_x.csv` (⟨S_i.S_j⟩ of all pairs, on the lattice of the tenpy runs: the whole cylinder for finite, a window
 of `Lx_correlations` columns for infinite), and `correlations_output.py` (run by `RunSU2DMRG.sh`, with `PYTHON` the
 python of the tenpy runs) writes the same correlation files and figures as the tenpy runs (`Main.J1J2CorrelationsOutput`:

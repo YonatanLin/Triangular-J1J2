@@ -21,8 +21,9 @@
 #
 # writes to out_dir: psi.jld2 (the MPS), results.json (energies per stage, bond dimensions, nn / nnn bond energies
 # <S_i.S_j>, entanglement spectrum per SU(2) sector at bond 0 (left of site 1), sector, correlation lengths).
-# Both are written after every stage (results.json with "status": "running"; the bond energies only at the end), and a
-# rerun with the same out_dir continues from the last finished stage, skipping the leading D values already done.
+# Both are written after every stage (results.json with "status": "running"), and a rerun with the same out_dir continues
+# from the last finished stage, skipping the leading D values already done. After the last stage psi.jld2 is final, and
+# results.json is written once more ("status": "done") after the correlations, with the bond energies read from them.
 # At the end also spin_corr_x.csv: <S_i.S_j> of all pairs of the first N_sites_correlations sites of the geometry (the
 # whole lattice for finite, a window of the iMPS for infinite), in the format of the tenpy runs (np.loadtxt), from
 # which correlations_output.py makes their other correlation outputs and figures. Then the state as a U(1) (S^z
@@ -133,6 +134,9 @@ function load_checkpoint(out_dir, D_list)
     return JLD2.load(psi_path, "psi"), stages
 end
 
+"a value of a stage of the log: a NamedTuple, or a Dict if it was read from results.json"
+stage_value(stage, key::Symbol) = stage isa AbstractDict ? stage[string(key)] : stage[key]
+
 function main(args)
     opts = parse_args(args)
     geom = load_geometry(opts["geometry"])
@@ -164,7 +168,7 @@ function main(args)
         results = base_results()
         results["status"] = "running"
         results["stages"] = log
-        results["E_per_site"] = log[end] isa AbstractDict ? log[end]["E"] : log[end].E
+        results["E_per_site"] = stage_value(log[end], :E)
         if infinite
             results["entanglement_spectrum_bond0"] = schmidt_spectrum(ψ)
             results["sector"] = mps_sector(ψ)
@@ -182,31 +186,35 @@ function main(args)
     end
     ψ, log = opts["block_threads"] ? TensorKit.with_blockscheduler(run) : run()
 
-    E, e_nn, e_nnn = energy_per_site(ψ, geom, J2)
-    save_psi(ψ, out_dir)
+    # psi.jld2 already has this ψ, from the checkpoint of the last stage (of this run, or of the one it continues)
+    C = nothing
+    if !opts["no_corr"]
+        N_corr = geom.N_sites_correlations
+        t = @elapsed C = spin_correlations(ψ, N_corr)
+        save_matrix(C, joinpath(out_dir, "spin_corr_x.csv"))
+        @printf("spin correlations of %d sites: %.0f s\n", N_corr, t)
+        flush(stdout)
+    end
+
+    E, e_nn, e_nnn = energy_per_site(ψ, geom, J2; C=C)  # the bonds from C
     results = base_results()
     merge!(results, Dict("status" => "done", "E_per_site" => E, "stages" => log,
                          "bonds_nn" => [[i - 1, j - 1] for (i, j, _) in geom.bonds_nn], "SS_nn" => e_nn,
                          "bonds_nnn" => [[i - 1, j - 1] for (i, j, _) in geom.bonds_nnn], "SS_nnn" => e_nnn,
                          "entanglement_spectrum_bond0" => infinite ? schmidt_spectrum(ψ) : nothing,
                          "sector" => infinite ? mps_sector(ψ) : nothing,
-                         "correlation_lengths_sites" => infinite ? correlation_lengths(ψ) : nothing))
+                         "correlation_lengths_sites" => infinite ? (S0=stage_value(log[end], :xi_S0),
+                                                                    S1=stage_value(log[end], :xi_S1)) : nothing))
     save_results(results, out_dir)
     println("E per site: $E")
-
-    if !opts["no_corr"]
-        N_corr = geom.N_sites_correlations
-        t = @elapsed C = spin_correlations(ψ, N_corr)
-        save_matrix(C, joinpath(out_dir, "spin_corr_x.csv"))
-        @printf("spin correlations of %d sites: %.0f s
-", N_corr, t)
-    end
+    flush(stdout)
 
     if !opts["no_u1"]
         u1_dir = joinpath(out_dir, "u1")
         t = @elapsed index = export_u1(ψ, u1_dir)
         @printf("U(1) export to %s: bond dimensions up to %d, gauge error %.1e, %.0f s\n", u1_dir,
                 maximum(index["bond_dimensions"]), index["gauge_error"], t)
+        flush(stdout)
     end
 end
 

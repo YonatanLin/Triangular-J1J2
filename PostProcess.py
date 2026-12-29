@@ -30,6 +30,9 @@ SUPPORTED_POST_PROCESS_TYPES = {ENTANGLEMENT_ENTROPY, SPECIAL_POINTS_STRUCTURE_F
 # iMPS on a window of Lx columns, in the subdir spin_correlations_Lx_<Lx> of the case dir (CalculateSpinCorrelationsLx)
 SPIN_CORRELATIONS_LX = "spin_correlations_Lx"
 SPIN_CORRELATIONS_LX_TYPE = re.compile(rf"{SPIN_CORRELATIONS_LX}_(\d+)")
+# chirality_correlations_Lx_<Lx>: likewise the correlations of the scalar chirality (CalculateChiralityCorrelations)
+CHIRALITY_CORRELATIONS_LX = "chirality_correlations_Lx"
+CHIRALITY_CORRELATIONS_LX_TYPE = re.compile(rf"{CHIRALITY_CORRELATIONS_LX}_(\d+)")
 # run once on the parent dir of the cases (one condor job), not per case
 PARENT_DIR_POST_PROCESS_TYPES = {VIRTUAL_PARITY_DIR_NAMES, DEFAULT_TAGS_DIR_NAMES}
 
@@ -87,9 +90,10 @@ KAGOME_GUTZWILLER_CASE_NAME = re.compile(r"Kagome_(finite|infinite)_Lx_\d+_Ly_(\
 
 
 def IsSupportedPostProcessType(post_process_type):
-    """post_process_type is one of SUPPORTED_POST_PROCESS_TYPES or spin_correlations_Lx_<Lx>."""
+    """post_process_type is one of SUPPORTED_POST_PROCESS_TYPES, spin_correlations_Lx_<Lx> or chirality_correlations_Lx_<Lx>."""
     return (post_process_type in SUPPORTED_POST_PROCESS_TYPES
-            or SPIN_CORRELATIONS_LX_TYPE.fullmatch(post_process_type) is not None)
+            or SPIN_CORRELATIONS_LX_TYPE.fullmatch(post_process_type) is not None
+            or CHIRALITY_CORRELATIONS_LX_TYPE.fullmatch(post_process_type) is not None)
 
 
 def _normalize_results_dir(results_dir):
@@ -708,6 +712,58 @@ def CalculateChirality(results_dir, psi_filename=None):
     return np.array(rows), np.array(map_rows)
 
 
+def CalculateChiralityCorrelations(results_dir, Lx, psi_filename=None):
+    """
+    The correlations of the scalar chirality of the elementary triangles (ChiralityCorrelations.ChiralityCorrelations) of the
+    iMPS of the DMRG or Gutzwiller case dir results_dir (YC cylinder), of the triangles of its unit cell with those of Lx
+    columns, a multiple of its columns. The iMPS is not separated into blocks: the correlations are the average of those of
+    the blocks, the same for copies of a state. The connected part of a single state decays with the distance. If it goes
+    to a constant the iMPS is a sum of states of different chirality, e.g. Psi + Psi*, a real iMPS with <chi> = 0; for a
+    state of a definite chirality only the correlation itself goes to a constant, <chi>^2.
+    Saves in results_dir/chirality_correlations_Lx_<Lx>/:
+        chirality_correlations.csv: a row per pair of triangles (ChiralityCorrelations.PAIRS_COLUMNS);
+        chirality_correlations_vs_distance.csv, .png: averages over the pairs at each distance along the cylinder, and the sum
+            of the connected part up to it (ChiralityCorrelations.DISTANCE_COLUMNS).
+    """
+    import matplotlib.pyplot as plt
+    from ChiralityCorrelations import (ChiralityCorrelations, ChiralityCorrelationsVsDistance, DISTANCE_COLUMNS,
+                                       PAIRS_COLUMNS)
+
+    print(results_dir)
+    psi = LoadPsi(results_dir, psi_filename)
+    assert psi.bc == "infinite", f"chirality correlations are for an iMPS, {results_dir} has a finite MPS"
+    lat = _mps_lattice(psi, results_dir)
+    assert lat.dim == 2 and len(lat.unit_cell) == 1, "the triangles are those of the YC triangular lattice"
+    Lx_unitcell = lat.Ls[0]
+    assert Lx % Lx_unitcell == 0 and Lx > Lx_unitcell, \
+        f"Lx = {Lx} is not a multiple (at least twice) of the {Lx_unitcell} columns of the iMPS unit cell"
+    triangles, chirality, correlations = ChiralityCorrelations(psi, lat, Lx // Lx_unitcell)
+    pairs, by_distance = ChiralityCorrelationsVsDistance(triangles, chirality, correlations, lat)
+
+    out_dir = _normalize_results_dir(results_dir) / f"{CHIRALITY_CORRELATIONS_LX}_{Lx}"
+    out_dir.mkdir(exist_ok=True)
+    np.savetxt(out_dir / "chirality_correlations.csv", pairs, header=" ".join(PAIRS_COLUMNS))
+    np.savetxt(out_dir / "chirality_correlations_vs_distance.csv", by_distance, header=" ".join(DISTANCE_COLUMNS))
+    print(f"chirality between {np.min(chirality)} and {np.max(chirality)}, sum of the connected correlations up to "
+          f"{by_distance[-1, 0]} columns: {by_distance[-1, -1]}, saved in {out_dir}")
+
+    fig, ax = plt.subplots(figsize=(6, 4.5))
+    same = np.rint(3 * by_distance[:, 0]).astype(int) % 3 == 0
+    for shown, color, marker, label in ((same, "#257de0", "o", "same orientation"), (~same, "#f47230", "s", "opposite")):
+        rows = by_distance[shown]
+        for positive in (True, False):  # filled for positive correlations, empty for negative ones
+            points = rows[(rows[:, 2] > 0) == positive]
+            ax.plot(points[:, 0], np.abs(points[:, 2]), marker, color=color, mfc=color if positive else "white", ls="none",
+                    label=label + (", > 0" if positive else ", < 0") if len(points) else None)
+    ax.set_yscale("log")
+    ax.set_xlabel("distance along the cylinder (columns)")
+    ax.set_ylabel(r"$|\langle\chi_r\chi_{r'}\rangle_c|$, average over the ring")
+    ax.legend(frameon=False)
+    fig.savefig(out_dir / "chirality_correlations_vs_distance.png", dpi=200, bbox_inches="tight")
+    plt.close(fig)
+    return pairs, by_distance
+
+
 def FitInverseCorrelationLength(delta, eps):
     """
     Extrapolation of the inverse correlation length eps of iMPS of different bond dimensions to delta = 0, delta the
@@ -1314,8 +1370,12 @@ def PostProcessResults(results_dir, post_process_type):
         DropDefaultTagsFromDirNames(results_dir)
     elif SPIN_CORRELATIONS_LX_TYPE.fullmatch(post_process_type):
         CalculateSpinCorrelationsLx(results_dir, int(SPIN_CORRELATIONS_LX_TYPE.fullmatch(post_process_type).group(1)))
+    elif CHIRALITY_CORRELATIONS_LX_TYPE.fullmatch(post_process_type):
+        CalculateChiralityCorrelations(results_dir,
+                                       int(CHIRALITY_CORRELATIONS_LX_TYPE.fullmatch(post_process_type).group(1)))
     else:
         raise ValueError(
             f"Unsupported post process type: {post_process_type}. "
-            f"Supported types: {sorted(SUPPORTED_POST_PROCESS_TYPES)}, {SPIN_CORRELATIONS_LX}_<Lx>"
+            f"Supported types: {sorted(SUPPORTED_POST_PROCESS_TYPES)}, {SPIN_CORRELATIONS_LX}_<Lx>, "
+            f"{CHIRALITY_CORRELATIONS_LX}_<Lx>"
         )

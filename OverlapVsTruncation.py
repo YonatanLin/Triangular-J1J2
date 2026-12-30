@@ -189,20 +189,34 @@ def RunOfPsiPath(psi_path):
     return case_dir.parent.name, re.sub(r"^pklFiles_", "", case_dir.name)
 
 
-def Overlap(dmrg_dir, gutz_dir, shift):
-    """ (|eta|, L) of the two runs: from the output file of OverlapRunner in dmrg_dir if it is of these runs and newer than
-        their states, else calculated (which writes that file) """
+class NoStoredOverlap(Exception):
+    """ no output file of OverlapRunner for two runs, or one of other or older states """
+
+
+def StoredOverlap(dmrg_dir, gutz_dir, shift):
+    """ (|eta|, L) of the two runs from the output file of OverlapRunner in dmrg_dir; raises NoStoredOverlap if there is
+        none, or if it is of other runs or older than their states """
     path = Path(OverlapOutputFile(dmrg_dir, gutz_dir, shift))
-    if path.is_file():
-        psi1, psi2, eta, L = ReadOverlapFile(path)
-        runs = [tuple(Path(os.path.abspath(d)).parts[-2:]) for d in (dmrg_dir, gutz_dir)]
-        newer = path.stat().st_mtime >= max(PsiFile(d).stat().st_mtime for d in (dmrg_dir, gutz_dir))
-        if [RunOfPsiPath(psi1), RunOfPsiPath(psi2)] == runs and newer:
-            print(f"using {path}")
-            return eta, L
-        print(f"{path} is {'older than the states' if newer is False else 'of other runs'}, calculating again")
+    if not path.is_file():
+        raise NoStoredOverlap(f"no {path}")
+    psi1, psi2, eta, L = ReadOverlapFile(path)
+    runs = [tuple(Path(os.path.abspath(d)).parts[-2:]) for d in (dmrg_dir, gutz_dir)]
+    if [RunOfPsiPath(psi1), RunOfPsiPath(psi2)] != runs:
+        raise NoStoredOverlap(f"{path} is of other runs, {psi1} and {psi2}")
+    if path.stat().st_mtime < max(PsiFile(d).stat().st_mtime for d in (dmrg_dir, gutz_dir)):
+        raise NoStoredOverlap(f"{path} is older than the states")
+    print(f"using {path}")
+    return eta, L
+
+
+def Overlap(dmrg_dir, gutz_dir, shift):
+    """ (|eta|, L) of the two runs: StoredOverlap, else calculated (which writes the output file) """
+    try:
+        return StoredOverlap(dmrg_dir, gutz_dir, shift)
+    except NoStoredOverlap as e:
+        print(f"{e}: calculating the overlap")
     CalculateOverlap(str(dmrg_dir), str(gutz_dir), shift=shift)
-    _, _, eta, L = ReadOverlapFile(path)
+    _, _, eta, L = ReadOverlapFile(OverlapOutputFile(dmrg_dir, gutz_dir, shift))
     return eta, L
 
 
@@ -253,9 +267,8 @@ def ExtrapolationLines(rows):
     return lines
 
 
-def OverlapVsTruncation(dmrg_dir, gutz_dirs, shift=False, output=None):
-    """ the table of the overlaps of dmrg_dir with gutz_dirs against their truncations (see the module docstring), written
-        to output in dmrg_dir. Returns its rows. """
+def CheckedRunDirs(dmrg_dir, gutz_dirs, shift):
+    """ (dmrg_dir, gutz_dirs) normalized; raises if one is missing or two of gutz_dirs have the same overlap file """
     dmrg_dir, gutz_dirs = os.path.normpath(dmrg_dir), [os.path.normpath(d) for d in gutz_dirs]
     for d in [dmrg_dir] + gutz_dirs:
         if not os.path.isdir(d):
@@ -264,6 +277,44 @@ def OverlapVsTruncation(dmrg_dir, gutz_dirs, shift=False, output=None):
     for d, path in zip(gutz_dirs, overlap_files):
         if overlap_files.count(path) > 1:
             raise ValueError(f"{d}: another Gutzwiller directory has the same overlap file {path}")
+    return dmrg_dir, gutz_dirs
+
+
+def OverlapColumns(eta, L):
+    """ the columns of a table on the overlap eta per unit cell of L sites """
+    return {"sites_per_cell": L, "overlap_per_cell": eta, "overlap_per_site": eta ** (1 / L),
+            "infidelity_per_site": -2 * np.log(eta) / L}
+
+
+def WriteTable(path, comments, columns, rows):
+    """ the csv of the columns of rows (dictionaries) after the '#' lines comments; also printed """
+    with open(path, "w", newline="") as f:
+        f.writelines(f"# {line}\n" for line in comments)
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(columns)
+        writer.writerows([f"{row[c]:.12g}" if isinstance(row[c], float) else row[c] for c in columns] for row in rows)
+    print(Path(path).read_text() + f"written to {path}")
+
+
+def TableArguments(description):
+    """ the command line arguments of an overlap table: dmrg_dir, gutzwiller_dirs (the runs of the list files in their
+        place), shift, output """
+    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("dmrg_dir")
+    parser.add_argument("gutzwiller_dirs", nargs="+", help="run directories, or text files listing them")
+    parser.add_argument("--shift", type=int, choices=(0, 1), default=0,
+                        help="1: shift the Gutzwiller states by one column (OverlapRunner.py --shift)")
+    parser.add_argument("--output", default=None, help="the file name of the table in dmrg_dir")
+    args = parser.parse_args()
+    args.gutzwiller_dirs = [d for arg in args.gutzwiller_dirs
+                            for d in (ReadRunList(arg) if os.path.isfile(arg) else [arg])]
+    return args
+
+
+def OverlapVsTruncation(dmrg_dir, gutz_dirs, shift=False, output=None):
+    """ the table of the overlaps of dmrg_dir with gutz_dirs against their truncations (see the module docstring), written
+        to output in dmrg_dir. Returns its rows. """
+    dmrg_dir, gutz_dirs = CheckedRunDirs(dmrg_dir, gutz_dirs, shift)
     # all of the logs and states before the first overlap, which can take hours
     truncations = [SlaterTruncation(d) for d in gutz_dirs]
     for d in [dmrg_dir] + gutz_dirs:
@@ -277,9 +328,7 @@ def OverlapVsTruncation(dmrg_dir, gutz_dirs, shift=False, output=None):
         if trunc["gluing_weight_per_site"] > GLUING_WARNING_RATIO * trunc["truncation_per_site"]:
             print(f"WARNING: {d}: the gluing error of the iMPS, {trunc['gluing_weight_per_site']:.2e} per site, is not "
                   f"negligible compared with its truncation {trunc['truncation_per_site']:.2e}")
-        row = {"gutzwiller_run": os.path.basename(d), "ansatz": AnsatzName(d), **trunc, "sites_per_cell": L,
-               "overlap_per_cell": eta, "overlap_per_site": eta ** (1 / L),
-               "infidelity_per_site": -2 * np.log(eta) / L}
+        row = {"gutzwiller_run": os.path.basename(d), "ansatz": AnsatzName(d), **trunc, **OverlapColumns(eta, L)}
         rows.append(row)
     rows.sort(key=lambda row: (row["ansatz"], -row["truncation_per_site"]))
 
@@ -290,22 +339,10 @@ def OverlapVsTruncation(dmrg_dir, gutz_dirs, shift=False, output=None):
     if shift:
         lines.append("the Gutzwiller states are shifted by one column")
     lines += ExtrapolationLines(rows)
-    with open(path, "w", newline="") as f:
-        f.writelines(f"# {line}\n" for line in lines)
-        writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(COLUMNS)
-        writer.writerows([f"{row[c]:.12g}" if isinstance(row[c], float) else row[c] for c in COLUMNS] for row in rows)
-    print(Path(path).read_text() + f"written to {path}")
+    WriteTable(path, lines, COLUMNS, rows)
     return rows
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("dmrg_dir")
-    parser.add_argument("gutzwiller_dirs", nargs="+", help="run directories, or text files listing them")
-    parser.add_argument("--shift", type=int, choices=(0, 1), default=0,
-                        help="1: shift the Gutzwiller states by one column (OverlapRunner.py --shift)")
-    parser.add_argument("--output", default=None, help="the file name of the table in dmrg_dir")
-    args = parser.parse_args()
-    gutzwiller_dirs = [d for arg in args.gutzwiller_dirs for d in (ReadRunList(arg) if os.path.isfile(arg) else [arg])]
-    OverlapVsTruncation(args.dmrg_dir, gutzwiller_dirs, shift=bool(args.shift), output=args.output)
+    args = TableArguments(__doc__)
+    OverlapVsTruncation(args.dmrg_dir, args.gutzwiller_dirs, shift=bool(args.shift), output=args.output)

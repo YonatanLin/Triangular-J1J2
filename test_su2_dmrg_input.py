@@ -23,6 +23,7 @@ import pytest
 
 from CreateSU2DMRGInput import CONDOR_CASES_FILENAME, INPUT_HEADER, CreateSU2DMRGInput, HoldWarning, \
     MPOBondDimensionSum, SU2CaseDirName, SU2DMRGMemoryMB
+from Main import J1e2FromDirName
 from SU2DMRG.export_geometry import BuildCorrelationsLattice, BuildLattice, ExportGeometry
 
 CODE_DIR = Path(__file__).resolve().parent
@@ -79,6 +80,43 @@ def test_export_matches_validated_geometries(tmp_path, lattice, Lx, Ly, bc_MPS, 
             assert list(lat_corr.mps2lat_idx(k)) == [x + Lx * (k // N), *rest]
     else:
         assert exported["N_sites_correlations"] == exported["N_sites"] and exported["Lx_correlations"] == Lx
+
+
+@pytest.mark.parametrize("Lx, Ly, bc_MPS, remove_sites, n_e2", [
+    (3, 4, "finite", None, 12), (3, 4, "finite", "edges", None), (2, 6, "infinite", None, 12), (1, 6, "infinite", None, 6)])
+def test_export_nematicity(tmp_path, Lx, Ly, bc_MPS, remove_sites, n_e2):
+    """ J1_e2 multiplies the couplings of the nn bonds around the cylinder (both sites in one column), nothing else """
+    def Export(J1_e2):
+        return ExportGeometry("YC", Lx, Ly, bc_MPS, str(tmp_path / "geometry.json"), remove_sites=remove_sites,
+                              verbose=False, J1_e2=J1_e2)
+    isotropic, nematic = Export(None), Export(1.2)
+    assert Export(1.0) == Export("None") == isotropic and "J1_e2" not in isotropic
+    assert nematic.pop("J1_e2") == 1.2
+    lat = BuildLattice("YC", Lx, Ly, bc_MPS, remove_sites=remove_sites)
+    N = isotropic["N_sites"]
+
+    def Column(i):
+        return lat.mps2lat_idx(i % N)[0] + Lx * (i // N)
+    expected = [[i, j, 1.2 if Column(i) == Column(j) else w] for i, j, w in isotropic["bonds_nn"]]
+    np.testing.assert_allclose(nematic.pop("bonds_nn"), expected, rtol=0, atol=1e-14)
+    assert n_e2 is None or sum(w == 1.2 for *_, w in expected) == n_e2  # one e2 bond per site
+    isotropic.pop("bonds_nn")
+    assert nematic == isotropic
+
+
+@pytest.mark.parametrize("Lx, Ly, bc_MPS", [(3, 4, "finite"), (1, 6, "infinite"), (2, 4, "infinite")])
+def test_nematic_geometry_files(tmp_path, Lx, Ly, bc_MPS):
+    # those of the julia tests (there against exact diagonalization, MPSKit's generic MPO and tenpy's iDMRG)
+    nematic = ExportGeometry("YC", Lx, Ly, bc_MPS, str(tmp_path / "geometry.json"), verbose=False, J1_e2=1.2)
+    assert nematic == json.loads((GEOMETRIES / f"triangular_YC_{bc_MPS}_Lx{Lx}_Ly{Ly}_J1e2_1.2.json").read_text())
+
+
+def test_nematicity_refused_off_yc_and_at_zero(tmp_path):
+    for lattice, J1_e2 in [("Kagome", 1.2), ("XC", 1.2), ("YC", 0.0)]:
+        with pytest.raises(ValueError, match="J1_e2"):
+            ExportGeometry(lattice, 2, 4, "infinite", str(tmp_path / "geometry.json"), verbose=False, J1_e2=J1_e2)
+        with pytest.raises(ValueError, match="J1_e2"):
+            SU2CaseDirName(lattice, 2, 4, "default", "infinite", 0.1, 0, 500, 10, "None", J1_e2=J1_e2)
 
 
 def test_triangular_bonds_longer_than_unit_cell():
@@ -287,7 +325,34 @@ def test_create_input_descriptions(tmp_path, monkeypatch):
     assert all((tmp_path / case[7] / "geometry.json").is_file() for case in cases)
 
 
+def test_create_input_nematicity(tmp_path, monkeypatch):
+    # J1_e2 in the directory name (None and 1: left out) and in the couplings of each run's own geometry.json
+    monkeypatch.chdir(tmp_path)
+    WriteInput(tmp_path / "input.txt", [LINE + " None", LINE + " 1.02", LINE + " 1.05"], INPUT_HEADER + ["J1_e2"])
+    CreateSU2DMRGInput("SU2Runs/", "input.txt")
+    cases = [line.split() for line in (tmp_path / CONDOR_CASES_FILENAME).read_text().splitlines()]
+    assert all(len(case) == 8 for case in cases)  # the cases file is unchanged
+    assert [os.path.basename(case[7]) for case in cases] == [
+        "SU2_infinite_J2_0.125_sector_0_D_500_iters_20", "SU2_infinite_J2_0.125_J1e2_1.02_sector_0_D_500_iters_20",
+        "SU2_infinite_J2_0.125_J1e2_1.05_sector_0_D_500_iters_20"]
+    for case, J1_e2 in zip(cases, [1.0, 1.02, 1.05]):
+        assert J1e2FromDirName(case[7]) == J1_e2
+        geometry = json.loads((tmp_path / case[7] / "geometry.json").read_text())
+        assert geometry.get("J1_e2", 1.0) == J1_e2
+        assert sum(w for *_, w in geometry["bonds_nn"]) == pytest.approx(8 * (2 + J1_e2), abs=1e-12)
+
+    # with a description; 1 is the isotropic run, so the same directory as None
+    WriteInput(tmp_path / "input.txt", [LINE + " 1.02 a"], INPUT_HEADER + ["J1_e2", "description"])
+    CreateSU2DMRGInput("SU2Runs/", "input.txt")
+    case, = (tmp_path / CONDOR_CASES_FILENAME).read_text().splitlines()
+    assert case.endswith("SU2_infinite_J2_0.125_J1e2_1.02_sector_0_D_500_iters_20_a")
+    WriteInput(tmp_path / "input.txt", [LINE + " None", LINE + " 1"], INPUT_HEADER + ["J1_e2"])
+    with pytest.raises(AssertionError, match="two runs"):
+        CreateSU2DMRGInput("SU2Runs/", "input.txt")
+
+
 @pytest.mark.parametrize("line, header", [
+    (LINE + " 1.1 1.2", INPUT_HEADER + ["J1_e2", "J1_e2"]),  # a column twice
     ((LINE + " ") * 2, INPUT_HEADER),  # two lines' tokens on one line
     (LINE + "\n" + LINE, INPUT_HEADER),  # two runs in one directory
     (LINE + " x\n" + LINE + " x", INPUT_HEADER + ["description"]),  # the same description

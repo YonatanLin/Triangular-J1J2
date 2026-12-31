@@ -7,18 +7,21 @@ The bonds are taken from the tenpy model itself, so the Julia code uses exactly 
 and MPS site ordering of the tenpy runs (needed to compare / convert the wavefunctions later).
 
     python SU2DMRG/export_geometry.py <Kagome|YC|XC> Lx Ly bc_MPS out.json [--bc open-periodic] [--remove_sites edges]
+                                      [--J1_e2 1.02]
 
 lattice: Kagome, or the triangular lattice of geometry YC / XC (Lx, Ly in unit cells of that lattice, as in the
 tenpy runs). bc: default DefaultBC(bc_MPS), open-periodic (finite) / periodic-periodic (infinite).
 remove_sites: triangular finite only, see Main.ParseRemovedSites.
+J1_e2: the nematicity, the NN coupling around the cylinder (e2 bonds), 1 on the other NN bonds; YC only (Main.ResolveJ1e2).
 
 JSON content:
     lattice, N_sites, bc_MPS, Lx, Ly, bc, remove_sites
+    J1_e2: only if not 1 (left out for the isotropic model)
     Lx_correlations, N_sites_correlations: the lattice the spin correlations are computed on, as in the tenpy runs
            (Main.CorrelationsLattice): the lattice itself for a finite MPS, a window of Lx_correlations columns
            (the first N_sites_correlations MPS sites) of an infinite one
     bonds_nn, bonds_nnn: [[i, j, w], ...]  0-based MPS indices, i < j, w the number of nn / nnn bonds between i and j
-           (> 1 only on narrow cylinders); H = sum_nn w S_i.S_j + J2 sum_nnn w S_i.S_j.
+           (> 1 only on narrow cylinders), an e2 nn bond counted J1_e2 times; H = sum_nn w S_i.S_j + J2 sum_nnn w S_i.S_j.
            bc_MPS == "infinite": i in [0, N_sites), j may be >= N_sites (a bond to a later unit cell, possibly more
            than one unit cell away).
     positions: [[x, y], ...] the lattice positions of the MPS sites (of the unit cell, for infinite)
@@ -35,7 +38,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from tenpy.networks.site import SpinHalfSite  # noqa: E402
 from Main import (CorrelationsLattice, GenerateJ1J2SpinModel, KagomeDMRGSpec, RemovedSitesDisabled,  # noqa: E402
-                  TriangularDMRGSpec)
+                  ResolveJ1e2, TriangularDMRGSpec)
 
 LATTICES = ("Kagome", "YC", "XC")
 
@@ -105,7 +108,8 @@ def HeisenbergBonds(model, N_sites, bc_MPS):
     return {key: J for key, J in zz.items() if J != 0.0}
 
 
-def ExportGeometry(lattice, Lx, Ly, bc_MPS, out_path, bc=None, remove_sites=None, verbose=True):
+def ExportGeometry(lattice, Lx, Ly, bc_MPS, out_path, bc=None, remove_sites=None, verbose=True, J1_e2=None):
+    J1_e2 = ResolveJ1e2(J1_e2, lattice)  # None: isotropic
     bc = ParseBC(bc, bc_MPS)
     lat = BuildLattice(lattice, Lx, Ly, bc_MPS, bc, remove_sites)
     # the nn bonds from the J2 = 0 model, the nnn bonds as the difference to the J2 = 1 model; on narrow cylinders a
@@ -114,6 +118,10 @@ def ExportGeometry(lattice, Lx, Ly, bc_MPS, out_path, bc=None, remove_sites=None
     full = HeisenbergBonds(GenerateJ1J2SpinModel(1.0, 1.0, lat)[0], lat.N_sites, bc_MPS)
     nnn = {key: full[key] - nn.get(key, 0.0) for key in full if not np.isclose(full[key], nn.get(key, 0.0))}
     assert set(nn) <= set(full)
+    if J1_e2 is not None:  # the same bonds, those around the cylinder with the coupling J1_e2
+        isotropic = nn
+        nn = HeisenbergBonds(GenerateJ1J2SpinModel(0.0, 1.0, lat, J1_e2=J1_e2)[0], lat.N_sites, bc_MPS)
+        assert set(nn) == set(isotropic)
 
     positions = [np.asarray(lat.position(lat.mps2lat_idx(i))).tolist() for i in range(lat.N_sites)]
     lat_corr = BuildCorrelationsLattice(lattice, Lx, Ly, bc_MPS, bc, remove_sites)
@@ -123,9 +131,12 @@ def ExportGeometry(lattice, Lx, Ly, bc_MPS, out_path, bc=None, remove_sites=None
             "bonds_nn": [[i, j, w] for (i, j), w in sorted(nn.items())],
             "bonds_nnn": [[i, j, w] for (i, j), w in sorted(nnn.items())],
             "positions": positions}
+    if J1_e2 is not None:
+        data["J1_e2"] = J1_e2
     if verbose:
-        print(f"{lattice} {bc_MPS} Lx {Lx} Ly {Ly}: {lat.N_sites} sites, {sum(nn.values()):g} nn bonds on {len(nn)} "
-              f"pairs, {sum(nnn.values()):g} nnn bonds on {len(nnn)} pairs")
+        print(f"{lattice} {bc_MPS} Lx {Lx} Ly {Ly}: {lat.N_sites} sites, nn bonds on {len(nn)} pairs (total coupling "
+              f"{sum(nn.values()):g}), nnn bonds on {len(nnn)} pairs (total {sum(nnn.values()):g})"
+              + ("" if J1_e2 is None else f", J1_e2 = {J1_e2}"))
     with open(out_path, "w") as f:
         json.dump(data, f, indent=1)
     return data
@@ -140,5 +151,7 @@ if __name__ == "__main__":
     parser.add_argument("out")
     parser.add_argument("--bc", default=None, help="e.g. open-periodic; default DefaultBC(bc_MPS)")
     parser.add_argument("--remove_sites", default=None, help="triangular finite: edges (Main.ParseRemovedSites)")
+    parser.add_argument("--J1_e2", type=float, default=None, help="YC: the NN coupling around the cylinder (default 1)")
     args = parser.parse_args()
-    ExportGeometry(args.lattice, args.Lx, args.Ly, args.bc_MPS, args.out, bc=args.bc, remove_sites=args.remove_sites)
+    ExportGeometry(args.lattice, args.Lx, args.Ly, args.bc_MPS, args.out, bc=args.bc, remove_sites=args.remove_sites,
+                   J1_e2=args.J1_e2)

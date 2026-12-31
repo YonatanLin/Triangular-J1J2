@@ -10,7 +10,9 @@ append!(MPO_CASES, [(name, J2) for name in ("triangular_YC_finite_Lx3_Ly4.json",
                                              "triangular_XC_finite_Lx2_Ly3.json",
                                              "triangular_YC_infinite_Lx2_Ly4.json",
                                              "triangular_YC_infinite_Lx1_Ly6.json",
-                                             "triangular_XC_infinite_Lx1_Ly3.json")
+                                             "triangular_XC_infinite_Lx1_Ly3.json",
+                                             "triangular_YC_finite_Lx3_Ly4_J1e2_1.2.json",  # J1_e2 = 1.2
+                                             "triangular_YC_infinite_Lx1_Ly6_J1e2_1.2.json")
                     for J2 in (0.0, 0.125)])
 
 @testset "MPO $name, J2 = $J2" for (name, J2) in MPO_CASES

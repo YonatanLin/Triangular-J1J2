@@ -10,6 +10,8 @@ const E_ED = [
     ("triangular_YC_finite_Lx3_Ly4.json", 0.125, -6.215837489148),
     ("triangular_YC_finite_Lx3_Ly4_rm_edges.json", 0.0, -4.769508513300),  # 2 edge sites removed (remove_sites)
     ("triangular_YC_finite_Lx3_Ly4_rm_edges.json", 0.125, -4.612917526539),
+    ("triangular_YC_finite_Lx3_Ly4_J1e2_1.2.json", 0.0, -7.394460733226),  # J1_e2 = 1.2
+    ("triangular_YC_finite_Lx3_Ly4_J1e2_1.2.json", 0.125, -7.358714018253),
     ("triangular_XC_finite_Lx2_Ly3.json", 0.0, -5.821666088594),
     ("triangular_XC_finite_Lx2_Ly3.json", 0.125, -5.517523419055),
 ]

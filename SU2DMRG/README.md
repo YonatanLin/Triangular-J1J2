@@ -17,7 +17,7 @@ exported from the tenpy model by `export_geometry.py`, and the julia code only s
 | `export_geometry.py` | geometry JSON of the tenpy model (`Kagome`, `YC`, `XC`) |
 | `correlations_output.py` | the spin correlation outputs and figures of the tenpy runs, from the run's `spin_corr_x.csv` |
 | `geometries/` | the geometries of the tests (exported by `export_geometry.py`) |
-| `test/` | tests: exact diagonalization, MPO, sectors, driver (checkpoints, resume); `test/runtests.jl` runs all |
+| `test/` | tests: exact diagonalization, MPO, sectors, driver (checkpoints, resume, a nematic run vs the U(1) DMRG, which it runs by `test/tenpy_nematic_reference.py` with `PYTHON`, default `python`); `test/runtests.jl` runs all |
 | `../test_su2_dmrg_input.py` | tests of the geometry export, condor case files and job wrapper (pytest) |
 | `cluster_env/Project.toml` | the julia environment of the cluster runs (installed by the cluster admin) |
 | `../CreateSU2DMRGInput.py`, `../JobUtilities/SendJobsSU2DMRG.sub`, `../JobUtilities/RunSU2DMRG.sh` | condor runs |
@@ -36,7 +36,7 @@ the MPO handles.
 ```
 julia --project=. -e "using Pkg; Pkg.instantiate()"     # once; also precompiles SU2DMRG (~15 min, its workload)
 julia --project=. -t 4 test/runtests.jl                    # tests
-python export_geometry.py YC 2 6 infinite yc6.json         # any lattice of the tenpy runs (--bc, --remove_sites)
+python export_geometry.py YC 2 6 infinite yc6.json         # any lattice of the tenpy runs (--bc, --remove_sites, --J1_e2)
 julia --project=. -t 4 run_su2_dmrg.jl yc6.json 0.125 out --D 200,500 --iters 20 --sector 0
 ```
 
@@ -68,7 +68,11 @@ julia --project=. -t 4 run_su2_dmrg.jl yc6.json 0.125 out --D 200,500 --iters 20
    `remove_sites` the whole cylinder. `sector` matters only for infinite runs (0 or 1 for finite too).
    `iters` is the maximum number of sweeps of every D, or one per D separated by "-" like `D_list` (e.g. `6-6-4-2`
    for 4 D values); the run directory name has the last one, of the final D.
-   An optional last column `description` (header `... remove_sites description`) is appended to the run directory
+   An optional column `J1_e2` after these is the nematicity, the NN coupling around the YC cylinder (1 on the other NN
+   bonds; YC only), as in the tenpy runs: `_J1e2_<J1_e2>` in the run directory name, and the couplings of the NN bonds in
+   `geometry.json` (`None` or 1: isotropic). To follow a state in J1_e2, start each run from the `psi.jld2` of the
+   previous value (`init`).
+   An optional column `description` (header `... remove_sites J1_e2 description`) is appended to the run directory
    name, to tell apart runs of the same parameters, e.g. from different initial states (letters, digits, `_.+-`;
    `None`: nothing appended). Two runs that would share a directory are rejected.
    `python <code>/CreateSU2DMRGInput.py SU2DMRG_<date>/ input.txt` creates the case directories (named as the tenpy
@@ -95,7 +99,8 @@ symlinks in their place; then copy without the `heavyFiles_*` directories. It de
 can be run again (also on runs still going or held: julia reads and writes the heavy files through the symlinks, so
 a restarted job continues from the moved checkpoint; a broken symlink stops it rather than starting over). A job that is restarted (for example
 released after a memory hold, with more memory: `condor_qedit <id> RequestMemory <MB>; condor_release <id>`)
-continues after the last finished stage. To go on to larger D, add a run with `init` the `psi.jld2` of the finished
+continues after the last finished stage. A run whose `J2`, bonds or couplings differ from those of the checkpoint in its
+directory stops with an error (`--fresh` overwrites the checkpoint). To go on to larger D, add a run with `init` the `psi.jld2` of the finished
 one and `D_list` the new bond dimensions only.
 
 `run.out` has a line per sweep (MPSKit's `DMRG2 n: ... err = ... time = ...`; the last sweep of a stage,

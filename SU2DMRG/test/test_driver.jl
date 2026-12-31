@@ -1,10 +1,29 @@
-# the command line driver run_su2_dmrg.jl: outputs, checkpoints after every stage, resuming, --fresh, --init
+# the command line driver run_su2_dmrg.jl: outputs, checkpoints after every stage, resuming, --fresh, --init; and a
+# nematic run against the U(1) DMRG, run by tenpy_nematic_reference.py with the python of the tenpy runs (ENV PYTHON, or
+# python)
 include(joinpath(@__DIR__, "common.jl"))
 isdefined(Main, :load_checkpoint) || include(joinpath(@__DIR__, "..", "run_su2_dmrg.jl"))
 using JLD2, JSON3
 
 read_results(dir) = JSON3.read(read(joinpath(dir, "results.json"), String))
 stage_Ds(r) = [s.D for s in r.stages]
+"""
+starts tenpy_nematic_reference.py (the U(1) DMRG) in run_dir, in the background: a function that waits for it and returns
+its reference.json
+"""
+function start_tenpy_reference(run_dir)
+    mkpath(run_dir)
+    script, log = joinpath(@__DIR__, "tenpy_nematic_reference.py"), joinpath(run_dir, "stderr.log")
+    process = run(pipeline(`$(get(ENV, "PYTHON", "python")) $script $run_dir`; stdout=joinpath(run_dir, "stdout.log"),
+                           stderr=log); wait=false)
+    atexit(() -> process_running(process) && kill(process))
+    return function ()
+        wait(process)
+        success(process) || error("tenpy_nematic_reference.py failed:\n$(read(log, String))")
+        return JSON3.read(read(joinpath(run_dir, "reference.json"), String))
+    end
+end
+
 "the matrix of a file np.savetxt writes"
 read_matrix(path) = permutedims(reduce(hcat, [parse.(Float64, split(line)) for line in readlines(path)]))
 Random.seed!(20261128)  # the random initial states
@@ -71,6 +90,48 @@ end
     end
 end
 
+@testset "driver: a checkpoint of another model is an error" begin
+    finite = geometry_path("kagome_finite_Lx2_Ly2.json")
+    mktempdir() do dir
+        out, args = joinpath(dir, "run"), ["--iters", "1", "--no_corr", "--no_u1", "--D"]
+        main([finite, "0.1", out, args..., "8"])
+        files = joinpath.(out, ["psi.jld2", "results.json"])
+        saved = read.(files)
+        # the same lattice with another coupling on one NN bond (as a nematicity gives)
+        g = copy(JSON3.read(read(finite, String)))
+        g[:bonds_nn] = [n == 1 ? Any[b[1], b[2], 1.05] : b for (n, b) in enumerate(g[:bonds_nn])]
+        changed = joinpath(dir, "changed.json")
+        write(changed, JSON3.write(g))
+        message(a) = try main(a); "" catch e; sprint(showerror, e) end
+
+        @test occursin("other couplings on 1 nn bonds", message([changed, "0.1", out, args..., "8"]))
+        @test occursin("J2 = 0.1 in the checkpoint, 0.2 now", message([finite, "0.2", out, args..., "8"]))
+        @test occursin("N_sites", message([geometry_path("kagome_finite_Lx4_Ly2.json"), "0.1", out, args..., "8"]))
+        # also where the D list would start over
+        @test occursin("another model", message([changed, "0.1", out, args..., "12"]))
+        @test read.(files) == saved  # nothing was overwritten
+
+        # the results of runs before "model": continued, but not with anisotropic couplings or another J2
+        r = copy(JSON3.read(read(files[2], String)))
+        delete!(r, :model)
+        old_done = JSON3.read(JSON3.write(r))
+        foreach(k -> delete!(r, k), (:bonds_nn, :bonds_nnn, :SS_nn, :SS_nnn))
+        old_running = JSON3.read(JSON3.write(r))
+        @test haskey(old_done, :bonds_nn) && !haskey(old_running, :bonds_nn)
+        for old in (old_done, old_running)
+            @test isempty(model_differences(old, load_geometry(finite), 0.1))
+            @test length(model_differences(old, load_geometry(changed), 0.1)) == 1
+            @test length(model_differences(old, load_geometry(finite), 0.2)) == 1
+        end
+
+        # --fresh starts over with the new model, and its checkpoint is continued with that model only
+        main([changed, "0.1", out, args..., "8", "--fresh"])
+        @test read_results(out).model.bonds_nn[1][3] == 1.05
+        @test message([changed, "0.1", out, args..., "8"]) == ""
+        @test occursin("another model", message([finite, "0.1", out, args..., "8"]))
+    end
+end
+
 @testset "driver: infinite run, sector and --init" begin
     infinite = geometry_path("kagome_infinite_Lx2_Ly4.json")
     mktempdir() do dir
@@ -112,13 +173,40 @@ end
     end
 end
 
+@testset "driver: infinite nematic run vs tenpy, from the isotropic state" begin
+    mktempdir() do dir
+        tenpy_reference = start_tenpy_reference(joinpath(dir, "tenpy"))  # while the SU(2) runs go
+        args = ["--no_corr", "--no_u1", "--verbosity", "1"]
+        isotropic, nematic = joinpath(dir, "isotropic"), joinpath(dir, "nematic")
+        main([geometry_path("triangular_YC_infinite_Lx2_Ly4.json"), "0.125", isotropic, "--D", "32", "--iters", "5",
+              args...])
+        # as following a state in J1_e2: --init is of another J1_e2, which isn't an error (as resuming it would be)
+        main([geometry_path("triangular_YC_infinite_Lx2_Ly4_J1e2_1.2.json"), "0.125", nematic, "--D", "64,128",
+              "--iters", "25", "--init", joinpath(isotropic, "psi.jld2"), args...])
+        r = read_results(nematic)
+        # the tolerances: at a bond dimension of 64 the values change by 6e-6 (E) and 4e-5 (e2), in the isotropic model by
+        # 0.09 and 0.03
+        tenpy = tenpy_reference()
+        @test tenpy.J1_e2 == 1.2 && tenpy.J2 == 0.125 && tenpy.chi == 128
+        @test read_results(isotropic).J1_e2 == 1 && r.J1_e2 == 1.2 && r.sector == 0
+        @test stage_Ds(r) == [64, 128]
+        @test r.E_per_site ≈ tenpy.E atol = 1e-7
+        @test r.E_per_site ≈ r.stages[end].E atol = 1e-8
+        is_e2 = [b[3] == 1.2 for b in r.model.bonds_nn]
+        SS_e2, SS_others = collect(r.SS_nn)[is_e2], collect(r.SS_nn)[.!is_e2]
+        @test length(SS_e2) == 8 && length(SS_others) == 16  # one e2 bond per site
+        @test sum(SS_e2) / 8 ≈ tenpy.SS_e2 atol = 3e-6
+        @test sum(SS_others) / 16 ≈ tenpy.SS_others atol = 3e-6
+    end
+end
+
 @testset "driver: triangular lattice" begin
     mktempdir() do dir
         # YC6 with a one column unit cell: bonds up to ~3 unit cells long
         out = joinpath(dir, "yc6")
         main([geometry_path("triangular_YC_infinite_Lx1_Ly6.json"), "0.125", out, "--D", "8,16", "--iters", "1"])
         r = read_results(out)
-        @test r.status == "done" && r.lattice == "YC" && r.sector == 0
+        @test r.status == "done" && r.lattice == "YC" && r.sector == 0 && r.J1_e2 == 1
         @test length(r.SS_nn) == 18 && length(r.SS_nnn) == 18
         # bonds vs MPO on an unconverged iMPS (one sweep, AL C = C AR only up to the IDMRG2 error)
         @test r.E_per_site ≈ r.stages[end].E atol = 1e-6
@@ -131,5 +219,15 @@ end
         @test r.status == "done" && r.lattice == "YC"
         @test !isfile(joinpath(out, "spin_corr_x.csv")) && !isdir(joinpath(out, "u1"))
         @test r.E_per_site * 10 ≈ -4.612917526539 atol = 1e-6  # exact diagonalization, see test_ed.jl
+
+        # a nematicity: in the geometry file; the directory of an isotropic run is refused
+        out, args = joinpath(dir, "yc_nematic"), ["--D", "64", "--iters", "4", "--no_corr", "--no_u1"]
+        nematic = geometry_path("triangular_YC_finite_Lx3_Ly4_J1e2_1.2.json")
+        main([nematic, "0.125", out, args...])
+        r = read_results(out)
+        @test r.J1_e2 == 1.2 && count(b[3] == 1.2 for b in r.model.bonds_nn) == 12  # one e2 bond per site
+        @test r.E_per_site * 12 ≈ -7.358714018253 atol = 1e-6  # exact diagonalization, see test_ed.jl
+        isotropic = geometry_path("triangular_YC_finite_Lx3_Ly4.json")
+        @test_throws "other couplings on 12 nn bonds" main([isotropic, "0.125", out, args...])
     end
 end

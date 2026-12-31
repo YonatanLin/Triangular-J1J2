@@ -17,8 +17,11 @@ DMRG stages, separated by "-". iters: the maximum number of sweeps of every stag
 (e.g. 6-6-4-2 for 4 D values; the run directory name has the last, of the final D). svd_min: the Schmidt value cutoff, or None for the default of run_su2_dmrg.jl (1e-7,
 as the tenpy runs). init: psi.jld2 of an earlier run (relative to the current directory or absolute), or None.
 remove_sites: None (the whole cylinder), or edges for a finite triangular YC cylinder (Main.ParseRemovedSites).
-An optional last column, description (header ... remove_sites description), is appended to the run directory name,
-e.g. to tell apart runs of the same parameters from different initial states (letters, digits and _ . + -; None: none).
+Optional columns after these (either or both, e.g. header ... remove_sites J1_e2 description):
+J1_e2: the nematicity, the NN coupling around the YC cylinder (e2 bonds), 1 on the other NN bonds; YC only, None or 1 the
+isotropic model, else _J1e2_<J1_e2> in the run directory name after J2, as in the tenpy runs (Main.ResolveJ1e2).
+description: appended to the run directory name, e.g. to tell apart runs of the same parameters from different initial
+states (letters, digits and _ . + -; None: none).
 
 Each case directory gets geometry.json, the lattice of the tenpy model (SU2DMRG/export_geometry.py), and the cases
 file su2_dmrg_condor_cases.txt gets the memory request of each run (SU2DMRGMemoryMB). The case directories are named as
@@ -31,14 +34,15 @@ import shutil
 import sys
 from pathlib import Path
 
-from Main import BcDirString, RemovedSitesDisabled, TriangularGeometryDirName
+from Main import BcDirString, RemovedSitesDisabled, ResolveJ1e2, TriangularGeometryDirName
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "SU2DMRG"))
 from export_geometry import LATTICES, ExportGeometry, ParseBC  # noqa: E402
 
 INPUT_HEADER = ["lattice", "Lx", "Ly", "bc", "bc_MPS", "J2", "sector", "D_list", "iters", "svd_min", "init",
                 "remove_sites"]
-DESCRIPTION_COLUMN = "description"  # optional last column
+J1_E2_COLUMN, DESCRIPTION_COLUMN = "J1_e2", "description"
+OPTIONAL_COLUMNS = (J1_E2_COLUMN, DESCRIPTION_COLUMN)  # after INPUT_HEADER
 CONDOR_CASES_FILENAME = "su2_dmrg_condor_cases.txt"
 
 
@@ -143,9 +147,14 @@ def LatticeDirName(lattice, Lx, Ly, bc, bc_MPS, remove_sites=None):
     return TriangularGeometryDirName(Lx, Ly, bc, lattice, remove_sites).rstrip("/")
 
 
-def SU2CaseDirName(lattice, Lx, Ly, bc, bc_MPS, J2, sector, D_max, iters, init, remove_sites=None, description=None):
-    """ description (None / "None": none) is appended to the run directory, to tell apart runs of the same parameters """
+def SU2CaseDirName(lattice, Lx, Ly, bc, bc_MPS, J2, sector, D_max, iters, init, remove_sites=None, description=None,
+                   J1_e2=None):
+    """ description (None / "None": none) is appended to the run directory, to tell apart runs of the same parameters;
+        J1_e2 is left out for the isotropic model (Main.J1e2FromDirName reads it back) """
     params_dir = f"SU2_{bc_MPS}_J2_{J2}"
+    J1_e2 = ResolveJ1e2(J1_e2, lattice)
+    if J1_e2 is not None:
+        params_dir += f"_J1e2_{J1_e2}"
     if bc_MPS == "infinite":
         params_dir += f"_sector_{sector}"
     params_dir += f"_D_{D_max}_iters_{iters}"
@@ -162,8 +171,10 @@ def CreateSU2DMRGInput(main_results_dir, input_file):
     with open(input_file, "r") as file:
         lines = [line.split() for line in file if line.strip()]
     header = lines[0]
-    assert header in (INPUT_HEADER, INPUT_HEADER + [DESCRIPTION_COLUMN]), \
-        f"Bad input header: got {header}, expected {INPUT_HEADER} (optionally followed by {DESCRIPTION_COLUMN})"
+    optional = header[len(INPUT_HEADER):]
+    assert header[:len(INPUT_HEADER)] == INPUT_HEADER and set(optional) <= set(OPTIONAL_COLUMNS) and \
+        len(set(optional)) == len(optional), \
+        f"Bad input header: got {header}, expected {INPUT_HEADER} (optionally followed by {OPTIONAL_COLUMNS})"
 
     geometries = {}  # lattice parameters -> (exported geometry.json, its dictionary)
     case_folders = set()
@@ -176,6 +187,7 @@ def CreateSU2DMRGInput(main_results_dir, input_file):
             assert bc_MPS in ("finite", "infinite"), f"bad bc_MPS {bc_MPS}"
             bc = ParseBC(params["bc"], bc_MPS)
             remove_sites = params["remove_sites"]
+            J1_e2 = ResolveJ1e2(params.get(J1_E2_COLUMN), lattice)  # None: isotropic
             J2, sector = float(params["J2"]), int(params["sector"])
             # None: the default of run_su2_dmrg.jl, passed on as None (RunSU2DMRG.sh then leaves --svd_min out)
             svd_min = params["svd_min"]
@@ -198,16 +210,17 @@ def CreateSU2DMRGInput(main_results_dir, input_file):
             case_folder = os.path.join(main_results_dir, SU2CaseDirName(lattice, Lx, Ly, bc, bc_MPS, J2, sector,
                                                                          max(D_list), iters_list[-1], init,
                                                                          remove_sites,
-                                                                         params.get(DESCRIPTION_COLUMN)))
+                                                                         params.get(DESCRIPTION_COLUMN), J1_e2))
             # two runs in one directory would overwrite each other's checkpoints
             assert case_folder not in case_folders, f"two runs in {case_folder}: tell them apart by a " \
                                                     f"{DESCRIPTION_COLUMN} column"
             case_folders.add(case_folder)
             geometry_path = os.path.join(case_folder, "geometry.json")
-            key = (lattice, Lx, Ly, bc, bc_MPS, remove_sites)
+            key = (lattice, Lx, Ly, bc, bc_MPS, remove_sites, J1_e2)
             if key not in geometries:
                 Path(case_folder).mkdir(parents=True, exist_ok=True)
-                geometry = ExportGeometry(lattice, Lx, Ly, bc_MPS, geometry_path, bc=bc, remove_sites=remove_sites)
+                geometry = ExportGeometry(lattice, Lx, Ly, bc_MPS, geometry_path, bc=bc, remove_sites=remove_sites,
+                                          J1_e2=J1_e2)
                 geometries[key] = (geometry_path, geometry)
             geometry = geometries[key][1]
             N_sites = geometry["N_sites"]

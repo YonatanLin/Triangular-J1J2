@@ -12,6 +12,8 @@
 """
 import itertools
 
+import matplotlib
+matplotlib.use("Agg")  # the projection draws figures: no window
 import numpy as np
 import pytest
 from tenpy.networks.site import FermionSite

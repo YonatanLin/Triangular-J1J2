@@ -10,6 +10,8 @@
     - the mean field state stays U(1) (no up spinon - down hole correlations), changes with nnn_hopping, and goes
       through the cluster input, the dir name and the factorized projection.
 """
+import matplotlib
+matplotlib.use("Agg")  # the projection draws figures: no window
 import numpy as np
 import pytest
 from tenpy.networks.site import FermionSite

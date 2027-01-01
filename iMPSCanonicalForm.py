@@ -42,6 +42,10 @@ CANONICAL_CHECK_TOL_FACTOR = 10.
 CANONICAL_CHECK_TOL_FLOOR = 1e-10
 TENPY_CANONICAL_FORM_CUTOFF = 1e-15   # canonical_form_infinite2's default cutoff, which must not exceed tol
 STAGES = ("right", "left")
+# largest |1 - overlap| per unit cell of a canonical iMPS and the iMPS it was made from (CheckSameState). Intact ones
+# give ~1e-15 (YC6 to YC9, chi_max up to 1000), damaged ones 3e-2, and the wrong one of two blocks half the relative
+# difference of their norms. 1e-8 leaves room for a less accurate eigenvalue at large chi and for the relaxed tolerance
+SAME_STATE_TOL = 1e-8
 
 
 class CanonicalFormStopped(Exception):
@@ -126,6 +130,31 @@ def CheckCanonicalInfinite(psi, tol):
                            f"deviation {deviation:.2e}, Schmidt value normalization error {schmidt:.2e}, "
                            f"allowed {check_tol:.1e}")
     return deviation
+
+
+def OverlapPerUnitCell(psi_a, psi_b):
+    """ |<a|b>| / sqrt(<a|a> <b|b>) per unit cell of two iMPS in any form and normalization: each <.|.> is the dominant
+        eigenvalue of the transfer matrix of the tensors as they are, which the gauge on the bonds doesn't change """
+    assert not psi_a.finite and not psi_b.finite
+    eigenvalue = lambda a, b: abs(a.overlap(b, charge_sector=0, ignore_form=True, understood_infinite=True))
+    return float(eigenvalue(psi_a, psi_b) / np.sqrt(eigenvalue(psi_a, psi_a) * eigenvalue(psi_b, psi_b)))
+
+
+def CheckSameState(psi, psi_input, tol=SAME_STATE_TOL):
+    """
+        Raises unless the canonical iMPS psi is the state of psi_input, the iMPS before the canonical form (in any form).
+        CheckCanonicalInfinite can't tell: canonical_form_infinite1 may return a wrong state, which is then made
+        canonical. It drops the bond states of weight below 4e-16, but its eigensolver gives up to ~1e-14 for weights
+        that are zero. When psi_input has two blocks, the one of smaller norm has zero weight, and may be kept in part.
+        Its norm per unit cell then changes, and if it exceeds that of the other block, the remnant is what is returned.
+        Returns the overlap per unit cell.
+    """
+    overlap = OverlapPerUnitCell(psi, psi_input)
+    print(f"canonical form: 1 - overlap with the state before it {1. - overlap:.1e} per unit cell", flush=True)
+    if not abs(1. - overlap) <= tol:   # also for nan
+        raise RuntimeError(f"the canonical form changed the iMPS: overlap per unit cell {overlap:.10f} with the state "
+                           f"before it, |1 - overlap| {abs(1. - overlap):.1e} exceeds {tol:.1e}")
+    return overlap
 
 
 def CanonicalFormInfinite2(psi, tol, max_tol=CANONICAL_FORM_MAX_TOL, max_calls=CANONICAL_FORM_MAX_ARNOLDI_CALLS,

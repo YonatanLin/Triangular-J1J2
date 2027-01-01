@@ -25,7 +25,7 @@ from WaveFunctionProperties import (plot_structure_factor, ComputeMomentumSpaceS
                                     CalculateSpinSpinCorrelations, plot_scalar_spin_chirality, SpinComponentsOutput,
                                     WrapAroundCylinder)
 from ResultsIO import MPS_LATTICE_FILE
-from iMPSCanonicalForm import CanonicalFormInfinite2
+from iMPSCanonicalForm import CanonicalFormInfinite2, CheckSameState
 from Main import (AbsMagzFromNormMagz, BuildTriangularLattice, TriangularXC, LxInfiniteMPSCorrelations,
                   CreateGutzwillerCaseDir, CreateKagomeGutzwillerCaseDir, PlotLattice, PrintCouplings, ImshowMatrix, SaveSimulationOutput,
                   calculateStructureFactorAtSpecialPoints, getTriangularLatticeSpecielBzPoints, KagomeSpecialBzPoints,
@@ -183,15 +183,18 @@ def iMPSAbrikosovPH(psi, virtual_parity):
         iMPS splits into an even and an odd sector. The bond charge is N_left - round(<N_left>) (temfpy C_to_iMPS 'auto'
         offset), so at zero magnetization virtual_parity = 1 is the sector with half-integer spin on each half-infinite
         cylinder, i.e. a spinon at each end at infinity (doubly degenerate Schmidt values).
+        Raises RuntimeError if the canonical form is not the projected state (CheckSameState).
     """
     # temfpy 0.3.2 abrikosov_ph leaves the last tensor's vR charges unshifted for infinite MPS, fixed in 0.3.3
     assert tuple(int(v) for v in temfpy.__version__.split(".")[:3]) >= (0, 3, 3), \
         f"infinite abrikosov_ph needs temfpy >= 0.3.3, found {temfpy.__version__}"
     gutz.abrikosov_ph(psi, inplace=True, parity=virtual_parity, return_canonical=False)
+    psi_input = psi.copy()
     psi.canonical_form_infinite1()
     # tenpy's canonical_form_infinite2 with a capped, logged fixed point loop (identical when it converges within the
     # cap), retried with a larger Krylov space and at most a bounded relaxed tolerance when it stalls
     CanonicalFormInfinite2(psi, iMPS_canonical_form_tol)
+    CheckSameState(psi, psi_input)
 
 
 def isEdgeMode(abs_state, side, eps=0.01):

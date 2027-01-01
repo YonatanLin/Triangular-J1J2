@@ -1,13 +1,14 @@
 """iMPSCanonicalForm.CanonicalFormInfinite2, tenpy's canonical_form_infinite2 with a capped and logged fixed point loop:
 bit identical to tenpy when the loop converges within the cap, the hooks see every Arnoldi solve of both stages, and
 the retry paths (larger Krylov space, relaxed tolerance, a stop in the left stage) end in the same state, in canonical
-form, or raise."""
+form, or raise. CheckSameState: the canonical form of another state than the input raises."""
 import warnings
 
 import matplotlib
 matplotlib.use("Agg")
 import numpy as np
 import pytest
+import tenpy.linalg.np_conserved as npc
 import tenpy.networks.mps as tenpy_mps
 from tenpy.algorithms.tebd import RandomUnitaryEvolution
 from tenpy.networks.mps import MPS
@@ -176,3 +177,65 @@ def test_canonical_check_detects_a_non_canonical_state():
     psi = _random_imps()   # canonical form broken by the rescaled physical leg
     with pytest.raises(RuntimeError, match="not in canonical form"):
         C.CheckCanonicalInfinite(psi, TOL)
+
+
+def _two_block_imps(a, b, ratio):
+    """ the iMPS with the blocks a and b (canonical) on its bonds, b with ratio times the norm of a per unit cell """
+    Bs = []
+    for i in range(a.L):
+        A, B = [psi.get_B(i).transpose(["vL", "p", "vR"]) for psi in (a, b)]
+        Bs.append(npc.grid_concat([[A, None], [None, B * (np.sqrt(ratio) if i == 0 else 1.)]], axes=["vL", "vR"]))
+    S = [np.ones(B.shape[0]) for B in Bs]
+    return MPS(a.sites, Bs, S + S[:1], bc="infinite", form=None, unit_cell_width=a.unit_cell_width)
+
+
+def _canonical(psi):
+    psi.canonical_form_infinite1()
+    C.CanonicalFormInfinite2(psi, TOL)
+    return psi
+
+
+def test_same_state_in_any_form_and_normalization():
+    psi = _random_imps(chi=16)
+    canonical = _canonical(psi.copy())
+    for i in range(psi.L):
+        psi.set_B(i, psi.get_B(i, form=None) * (1.7 + 0.3 * i), form=None)
+    assert abs(1 - C.CheckSameState(canonical, psi)) < SAME_STATE_TOL
+
+
+def test_another_state_raises():
+    a, b = [_canonical(_random_imps(chi=16, seed=seed)) for seed in (0, 1)]
+    with pytest.raises(RuntimeError, match="canonical form changed the iMPS"):
+        C.CheckSameState(a, b)
+
+
+def test_wrong_block_raises():
+    """ of two blocks with norms 1 and 0.97, only the larger is the state; the overlap of the other is sqrt(0.97) """
+    a, b = [_canonical(_random_imps(chi=16, seed=seed)) for seed in (0, 1)]
+    psi = _two_block_imps(a, b, 0.97)
+    assert abs(1 - C.CheckSameState(a, psi)) < SAME_STATE_TOL
+    assert abs(C.OverlapPerUnitCell(b, psi) - np.sqrt(0.97)) < SAME_STATE_TOL
+    with pytest.raises(RuntimeError, match="canonical form changed the iMPS"):
+        C.CheckSameState(b, psi)
+
+
+def test_gutzwiller_projection_raises_when_the_canonical_form_changes_the_state(monkeypatch):
+    """ canonical_form_infinite1 returning another state: the result is canonical, and only CheckSameState notices """
+    import Gutzwiller as G
+    spec = G.TriangularGutzwillerSpec("YC", "Dirac")
+    slater, _, _ = G.GetFluxSlaterMPS(spec, 2, 4, True, FermionSite(conserve="N"),
+                                      {"chi_max": 64, "svd_min": G.svd_min_slater_default, "degeneracy_tol": 1e-12},
+                                      "infinite", 0, flux=1.0)
+    slater.canonical_form()
+    G.RescaleMPSForGutzwiller(slater)
+    G.iMPSAbrikosovPH(slater.copy(), 1)   # accepted
+
+    infinite1 = MPS.canonical_form_infinite1
+
+    def changes_the_state(self, *args, **kwargs):
+        self.set_B(0, self.get_B(0, form=None).scale_axis(np.array([1.0, 1.1]), axis="p"), form=None)
+        return infinite1(self, *args, **kwargs)
+
+    monkeypatch.setattr(MPS, "canonical_form_infinite1", changes_the_state)
+    with pytest.raises(RuntimeError, match="canonical form changed the iMPS"):
+        G.iMPSAbrikosovPH(slater.copy(), 1)

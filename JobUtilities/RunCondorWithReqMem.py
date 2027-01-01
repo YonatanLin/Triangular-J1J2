@@ -105,6 +105,10 @@ def gutzwillerMem(params_dict):
     # all of these had real tensors: twice that for complex ones (the chiral spin liquid). Measured locally (YC6, the same
     # Dirac state real and cast to complex, less the 0.2-0.4 GB of the imports): infinite, chi 2000: 1.1 GB and 2.4 GB (the
     # chiral spin liquid 2.2 GB); finite, Lx 6: the chi^2 part twice as large. No large complex run was measured
+    # the copy of the projected state that the infinite runs keep to check the canonical form (iMPSCanonicalForm.CheckSameState)
+    # is not in the peak, which is before the projection ends, with the Slater state (4 times the memory of the projected one).
+    # Measured locally with and without it (YC6, chi 2000, one virtual parity and "both"; YC5, chi 2000 and YC4, chi 4000, "both"): the same
+    # peak to 3 MB of 1.2 - 3.9 GB. The check itself reaches 0.38 of the peak for one parity, 0.52 - 0.96 for "both"
     chi, area = params_dict["chi"],  params_dict["area"]
     if params_dict.get("gutz_method", "temfpy") == "factorized":
         return factorizedGutzwillerMem(params_dict)

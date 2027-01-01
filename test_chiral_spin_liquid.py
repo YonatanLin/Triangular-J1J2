@@ -83,14 +83,16 @@ def _bloch(k1, k2, theta):
 
 
 def _k_grid(n1, n2, flux=0.0):
-    """ the momenta of the 2 column cell of n1 cells (periodic along x) and the ring of n2 sites """
-    return np.meshgrid(np.pi * np.arange(n1) / n1, (2 * np.pi * np.arange(n2) + np.pi * flux) / n2, indexing="ij")
+    """ the momenta of the 2 column cell of n1 cells (periodic along x) and the ring of n2 sites. c^dag_r c_(r + e2) gets
+        e^{-i pi flux} across the y boundary, so psi(y + n2) = e^{-i pi flux} psi(y): the flux lowers the ring momenta """
+    return np.meshgrid(np.pi * np.arange(n1) / n1, (2 * np.pi * np.arange(n2) - np.pi * flux) / n2, indexing="ij")
 
 
 @pytest.mark.parametrize("theta", [0.0, 0.1, -0.1, 1 / 6, 0.5])
-@pytest.mark.parametrize("flux", [0.0, 1.0])
+@pytest.mark.parametrize("flux", [0.0, 1.0, 0.3, -0.45])
 def test_spectrum_matches_the_article(theta, flux):
-    """ both spin blocks have the bands of the article's Bloch Hamiltonian """
+    """ both spin blocks have the bands of the article's Bloch Hamiltonian. Only a flux other than 0 and 1, with theta != 0,
+        sees the sign of the flux in the ring momenta """
     Lx, Ly = 8, 6
     k1, k2 = _k_grid(Lx // 2, Ly, flux)
     bands = np.linalg.eigvalsh(_bloch(k1, k2, theta))
@@ -98,6 +100,36 @@ def test_spectrum_matches_the_article(theta, flux):
     assert np.allclose(bands, np.sqrt(eps2)[..., None] * [-1, 1], rtol=0, atol=1e-7)
     for H in _H(theta, Lx, Ly, flux):
         assert np.allclose(np.linalg.eigvalsh(H), np.sort(bands.ravel()), rtol=0, atol=1e-12)
+    if theta not in (0.0, 0.5) and flux not in (0.0, 1.0):
+        opposite = np.linalg.eigvalsh(_bloch(*_k_grid(Lx // 2, Ly, -flux), theta))
+        assert np.max(np.abs(np.sort(bands.ravel()) - np.sort(opposite.ravel()))) > 1e-2
+
+
+@pytest.mark.parametrize("theta", [0.0, 0.1, -0.3])
+@pytest.mark.parametrize("flux", [0.3, 1.2])
+def test_ring_momenta(theta, flux):
+    """ the plane waves around the ring that the pipeline H does not mix: k.e2 = (2 pi n - pi flux) / Ly for the up
+        spinons, + pi flux for the down holes, and not the opposite """
+    Lx, Ly = 6, 6
+    y = np.tile(np.arange(Ly), Lx)
+
+    def leakage(H, sign):
+        """ the largest part of H |wave> outside the ring momentum of the wave """
+        res = 0
+        for k2 in (2 * np.pi * np.arange(Ly) + sign * np.pi * flux) / Ly:
+            waves = np.exp(1j * k2 * y)[:, None] * np.repeat(np.eye(Lx), Ly, axis=0) / np.sqrt(Ly)
+            H_waves = H @ waves
+            res = max(res, np.max(np.abs(H_waves - waves @ (waves.conj().T @ H_waves))))
+        return res
+    for H, sign in zip(_H(theta, Lx, Ly, flux, bc=("open", "periodic")), (-1, 1)):
+        assert leakage(H, sign) < 1e-12 and leakage(H, -sign) > 0.1
+
+
+def test_conjugation():
+    """ theta -> -theta with flux -> -flux is complex conjugation, theta -> -theta alone is not """
+    for H, H_conj, H_theta in zip(_H(0.1, 6, 6, 0.3), _H(-0.1, 6, 6, -0.3), _H(-0.1, 6, 6, 0.3)):
+        assert np.allclose(H_conj, H.conj(), rtol=0, atol=1e-12)
+        assert np.max(np.abs(H_theta - H.conj())) > 0.1
 
 
 def _gap(theta, n=240):
@@ -116,15 +148,29 @@ def test_gap():
 @pytest.mark.parametrize("Ly, node_flux", [(6, 1.0), (8, 0.0)])
 @pytest.mark.parametrize("theta", [0.0, 0.05, 0.1, -0.1, 0.25])
 def test_dirac_points_move_with_theta(Ly, node_flux, theta):
-    """ the gap of the cylinder is the smallest, that of the 2D bands, at flux = node_flux - theta Ly / 3: the minima of the
-        2D bands are at k2 = +-pi / 2 - theta / 3 """
+    """ the gap of the cylinder is the smallest, that of the 2D bands, at flux = node_flux + theta Ly / 3: the minima of the
+        2D bands are at k2 = +-pi / 2 - theta / 3 (PSG/csl_dirac_flux.tex) """
     def gap(flux):
         k1, k2 = _k_grid(6000, Ly, flux)
         return 2 * np.min(np.linalg.eigvalsh(_bloch(k1, k2, theta))[..., 1])
-    flux = node_flux - theta * Ly / 3
+    flux = node_flux + theta * Ly / 3
     gap_2D = 4 * np.sqrt(3) * np.sin(np.pi * abs(theta) / 3)
     assert np.isclose(gap(flux), gap_2D, rtol=0, atol=2e-3)
     assert min(gap(flux + d) for d in (-0.1, 0.1)) > gap_2D + 5e-3
+
+
+@pytest.mark.parametrize("Ly, node_flux", [(6, 1.0), (8, 0.0)])
+@pytest.mark.parametrize("theta", [0.05, 0.1, -0.1])
+def test_pipeline_flux_on_the_dirac_points(Ly, node_flux, theta):
+    """ the same for the H of the pipeline, without ring momenta written here: flux = node_flux + theta Ly / 3 has the gap
+        of the 2D bands, the opposite shift does not. On 60 columns the minima, k1 = pi / 2 - 2 theta / 3, are allowed
+        momenta """
+    gap_2D = 4 * np.sqrt(3) * np.sin(np.pi * abs(theta) / 3)
+    shift = theta * Ly / 3
+    gaps = {sign: [2 * np.min(np.abs(np.linalg.eigvalsh(H))) for H in _H(theta, 60, Ly, node_flux + sign * shift)]
+            for sign in (1, -1)}
+    assert np.allclose(gaps[1], gap_2D, rtol=0, atol=1e-9)
+    assert min(gaps[-1]) > 1.5 * gap_2D
 
 
 def _chern(theta, n=24):
@@ -196,7 +242,10 @@ def _bulk_C(theta, Ly, flux, n_dx, n1=400):
 
 
 @pytest.mark.parametrize("theta, Ly, flux, crossing", [(0.25, 6, 1.0, True), (-0.25, 6, 1.0, True), (0.25, 6, 0.0, False),
-                                                       (0.5, 8, 0.0, True), (0.25, 5, 0.0, False)])
+                                                       (0.5, 8, 0.0, True), (0.25, 5, 0.0, False),
+                                                       # a general flux, and on the Dirac points: the sign of the flux
+                                                       (0.25, 6, 0.3, False), (0.25, 6, 1.5, False),
+                                                       (-0.25, 6, 0.5, False), (0.25, 8, 2 / 3, False)])
 def test_bulk_of_the_imps_chains(theta, Ly, flux, crossing, capsys):
     """ the correlation matrix in the middle of the iMPS chains is that of the infinite cylinder, for both spins, also
         when the edge modes cross zero energy (the hybridized modes would add correlations between the two ends) """
@@ -215,6 +264,8 @@ def test_bulk_of_the_imps_chains(theta, Ly, flux, crossing, capsys):
 @pytest.mark.parametrize("theta, Ly, flux, factor, separated", [
     (0.02, 6, 1.0, 50, False), (-0.02, 6, 1.0, 50, False), (0.001, 6, 1.0, 20, False), (0.1, 8, 0.0, 8, False),
     (0.02, 6, 0.99, 50, False),   # close to the crossing
+    # on the Dirac points, flux(theta = 0) + theta Ly / 3: the edge modes need about 2.5 / theta cells
+    (0.1, 6, 1.2, 20, False), (0.1, 6, 1.2, 25, True), (0.1, 8, 0.8 / 3, 20, False), (0.1, 8, 0.8 / 3, 25, True),
     (0.1, 6, 1.0, 20, True), (0.0, 6, 1.0, 20, True),   # the Dirac ansatz: bulk levels, no edge modes
     # no crossing: bulk levels, or edge modes at different ring momenta that are degenerate
     (0.02, 6, 0.0, 10, True), (0.5, 6, 0.0, 10, True), (0.25, 6, 0.0, 10, True), (0.02, 5, 0.0, 10, True),

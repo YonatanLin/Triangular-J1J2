@@ -232,7 +232,8 @@ def GetCircumferenceMomentum(psi, lat, spin_parity=None, tol=1e-8):
     defined by psi(x, y + 1, u) = exp(i k_y) psi(x, y, u). Only translations around the cylinder are used: x is open,
     and the Landau gauge of MonopoleCondensatePiFluxModel depends on x only, so T_y is a symmetry.
     The ratio is taken over the interior bonds y -> y + 1 for y < Ly - 1 only, so an external flux on the seam bonds
-    is accounted for automatically: k_y then sits on the shifted grid (2 pi n + flux) / Ly.
+    is accounted for automatically: k_y then sits on the shifted grid (2 pi n - flux) / Ly (the up spinons; + flux for
+    the particle-hole transformed down spins).
     psi is either a vector over all lattice sites (MPS ordering), or over one spin block (H[p::2, p::2]), in which
     case spin_parity = p must be given. For particle-hole transformed down spins the momentum is that of the hole,
     i.e. minus the momentum of the corresponding down spinon.
@@ -567,9 +568,10 @@ class MonopoleCondensatePiFluxModel(MeanFieldSpinonModel):
         Fig. 1b, that of the hoppings here (with their overall -t in the signs), a spinon hopping along +e1 gets
         e^{-i theta} and the other bonds don't change. So the rhombi keep their flux pi, and flux is that of the straight
         ring of e2 bonds. The other rings have another one, by the triangles in between, and the Dirac points move to
-        k.e2 = +-pi / 2 - theta / 3: they see the flux csl_theta Ly / 3 + flux, and flux = 0 and 1 are not symmetric
-        points any more. To change theta alone, take flux = flux(theta = 0) - csl_theta Ly / 3 (the gauge with theta / 3
-        on each bond of the triangles does it by itself). theta breaks time reversal, gaps the Dirac nodes
+        k.e2 = +-pi / 2 - theta / 3. The ring momenta are k.e2 = (2 pi n - pi flux) / Ly, so the Dirac points see the flux
+        flux - csl_theta Ly / 3, and flux = 0 and 1 are not symmetric points any more. To change theta alone, take
+        flux = flux(theta = 0) + csl_theta Ly / 3 (proof: PSG/csl_dirac_flux.tex; the gauge with theta / 3 on each bond of
+        the triangles does it by itself). theta breaks time reversal, gaps the Dirac nodes
         (gap 4 sqrt(3) sin(|theta| / 3) up to |theta| = pi / 2) and gives the occupied band of each spin a Chern number
         +-1, opposite for theta and -theta. The scalar chirality of the anticlockwise triangles has the sign of theta.
         theta -> -theta with flux -> -flux is complex conjugation (test_chiral_spin_liquid.py). Non helical YC, without a
@@ -1255,8 +1257,8 @@ def ChiralSpinLiquidCorrelationMatrix(H, gs_manifold_index, zero_energy_tol, iMP
         iMPS_chain True (the bulk of the cylinder is cut out for an iMPS): the correlations between the ends would be in
         the iMPS as a spurious entanglement (2 ln 2) and a degenerate transfer matrix, so when the modes separate to the two
         ends (up to a weight side_tol on the other half) the left one is filled and the right one empty for both spins. It
-        is the limit of the ground state as the flux goes to the crossing from below, spin symmetric, with the same bulk
-        as the other occupations.
+        is the limit of the ground state as the flux goes to the crossing from below (theta < 0: from above), spin
+        symmetric, with the same bulk as the other occupations.
         On a too short cylinder (small theta) they do not separate: EdgeModesNotSeparatedError, or with
         require_separated False (cylinders that do not make the final iMPS) the ground state. This is checked for
         csl_theta != 0 when the flux is at the crossing (edge_crossing), and close to it, when the levels +-eps of one ring
@@ -1396,7 +1398,7 @@ def CalculateExactCMatrixForMeanFieldModel(model, model_type, gs_manifold_index,
         assert particle_hole and not finite_magz, \
             "the chiral spin liquid ansatz is implemented in the particle-hole representation, without a magnetization"
         # the edge modes cross zero energy at the ring momentum k.e2 = pi / 2 or -pi / 2, for any theta
-        ring_momenta = (2 * np.arange(Ly) + model.ring_flux) / Ly   # in units of pi
+        ring_momenta = (2 * np.arange(Ly) - model.ring_flux) / Ly   # in units of pi
         edge_crossing = np.min(np.abs(ring_momenta % 1 - 0.5)) < 1e-9
         return ChiralSpinLiquidCorrelationMatrix(H, gs_manifold_index, zero_energy_tol, iMPS_chain, model.csl_theta,
                                                  edge_crossing, require_separated), lat

@@ -1,0 +1,150 @@
+\documentclass[10pt]{article}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,booktabs}
+\newtheorem*{claim}{Claim}
+\newcommand{\eone}{e_1}
+\newcommand{\etwo}{e_2}
+\newcommand{\dd}{^{\dagger}}
+\title{The flux that keeps the YC cylinder on the Dirac points of the chiral spin liquid ansatz}
+\author{}
+\date{30 December 2026}
+\begin{document}
+\maketitle
+
+\begin{claim}
+Let $\theta=\pi\,\texttt{csl\_theta}$ be the staggered flux of the $[\theta,\pi-\theta]$ ansatz, $|\theta|\le\pi/2$, and
+$\Phi=\pi\,\texttt{flux}$ the flux through an infinite cylinder of even circumference $L_y$. The allowed momenta of the
+cylinder pass through the minima of the two-dimensional bands, which are the Dirac points at $\theta=0$, if and only if
+\begin{equation}
+\boxed{\ \texttt{flux}=\texttt{flux}_0+\frac{L_y}{3}\,\texttt{csl\_theta}\pmod 2,\qquad
+\texttt{flux}_0=\frac{L_y}{2}\bmod 2=\begin{cases}1 & \text{YC6}\\ 0 & \text{YC8}\end{cases}}
+\label{eq:claim}
+\end{equation}
+The gap of the cylinder is then the gap of the two-dimensional bands, $4\sqrt3\,\sin(|\theta|/3)$, in units of the hopping.
+\end{claim}
+
+The proof has three steps: the bands (Sec.~\ref{sec:bands}), their minima (Sec.~\ref{sec:minima}), and the momenta allowed
+by the flux (Sec.~\ref{sec:flux}).
+
+\section{The bands}
+\label{sec:bands}
+Sites are $r=x\,a_1+y\,a_2$ and $k_i=k\cdot a_i$. On the YC cylinder $\etwo=a_2$ goes around the circumference. The
+Hamiltonian of \texttt{MonopoleCondensatePiFluxModel} for the up spinons is
+\begin{equation}
+H=\sum_r\Big[e^{i\theta}\,c\dd_r c_{r+\eone}+\sigma(x)\,c\dd_r c_{r+\etwo}-\sigma(x)\,c\dd_r c_{r+\etwo-\eone}\Big]+\text{h.c.},
+\qquad \sigma(x)=-(-1)^x .
+\label{eq:H}
+\end{equation}
+Act with $H$ on a plane wave $\psi_r=e^{ik\cdot r}$, using $\sigma(x\pm1)=-\sigma(x)$:
+\begin{itemize}
+\item[$\eone$:] $e^{i\theta}\psi_{r+\eone}+e^{-i\theta}\psi_{r-\eone}=2\cos(k_1+\theta)\,\psi_r$.
+\item[$\etwo$:] $\sigma(x)\,[\psi_{r+\etwo}+\psi_{r-\etwo}]=-(-1)^x\,2\cos k_2\,\psi_r$.
+\item[$\etwo-\eone$:] $-\sigma(x)\,\psi_{r+\etwo-\eone}-\sigma(x+1)\,\psi_{r-\etwo+\eone}
+=(-1)^x\,2i\sin(k_2-k_1)\,\psi_r$.
+\end{itemize}
+The factor $(-1)^x$ shifts $k_1$ by $\pi$, so $H$ closes on the pair $(k_1,k_2)$, $(k_1+\pi,k_2)$. The first and the third
+amplitude change sign under $k_1\to k_1+\pi$, the second does not. With Pauli matrices $\tau$ in this pair,
+\begin{equation}
+H(k)=2\big[\cos(k_1+\theta)\,\tau_z-\cos k_2\,\tau_x+\sin(k_2-k_1)\,\tau_y\big],
+\end{equation}
+so the energies are $\pm\varepsilon(k)$ with
+\begin{equation}
+\varepsilon^2=4\big[\cos^2(k_1+\theta)+\cos^2k_2+\sin^2(k_2-k_1)\big].
+\label{eq:eps}
+\end{equation}
+The down holes have the Hamiltonian $-H^*$, hence the same $\pm\varepsilon$ at $-k$; since $H(k)$ has a spectrum symmetric
+about zero, the flux condition is the same for both spins.
+
+\section{The minima of the bands}
+\label{sec:minima}
+Define
+\begin{equation}
+\beta_1=2(k_1+\theta)-\pi,\qquad \beta_2=-2k_2-\pi,\qquad \beta_3=2(k_2-k_1).
+\end{equation}
+With $\cos^2u=\frac12(1+\cos2u)$ and $\sin^2u=\frac12(1-\cos2u)$, Eq.~\eqref{eq:eps} becomes
+\begin{equation}
+\varepsilon^2=6-2\,F,\qquad F=\cos\beta_1+\cos\beta_2+\cos\beta_3,\qquad \beta_1+\beta_2+\beta_3=2\theta\pmod{2\pi}.
+\label{eq:F}
+\end{equation}
+The minima of $\varepsilon$ are the maxima of $F$ under this constraint. At a stationary point
+$\sin\beta_1=\sin\beta_2=\sin\beta_3$, so each $\beta_i$ is equal, modulo $2\pi$, to one of $\beta$ and $\pi-\beta$. There are two cases.
+\begin{enumerate}
+\item \emph{All three equal.} Then $3\beta=2\theta+2\pi m$ and $F=3\cos\big(\tfrac{2\theta}{3}+\tfrac{2\pi m}{3}\big)$, with
+$m=0,\pm1$. For $|\theta|<\pi/2$ the largest is $m=0$, because $|2\theta/3|<\pi/3$:
+\begin{equation}
+F_{\max}=3\cos\tfrac{2\theta}{3}>\tfrac32 .
+\end{equation}
+\item \emph{Two equal and one different.} The different one cancels one of the equal ones, so $F=\pm\cos\beta\le1$, which is
+smaller than $F_{\max}$.
+\end{enumerate}
+So the only minima are at $\beta_1=\beta_2=\beta_3=2\theta/3$. (At $|\theta|=\pi/2$ a second solution, $m=\mp1$, has the same
+energy; $m=0$ is still a minimum.) From $\beta_2$ and $\beta_1$,
+\begin{equation}
+\boxed{\ k_2=\pm\frac{\pi}{2}-\frac{\theta}{3}\ }\qquad\text{and}\qquad k_1=\frac{\pi}{2}-\frac{2\theta}{3}\pmod\pi ,
+\label{eq:minima}
+\end{equation}
+and from Eq.~\eqref{eq:F}, $\varepsilon_{\min}^2=6\big(1-\cos\frac{2\theta}{3}\big)=12\sin^2\frac{\theta}{3}$. The gap between
+the bands is
+\begin{equation}
+2\,\varepsilon_{\min}=4\sqrt3\,\sin\frac{|\theta|}{3}.
+\end{equation}
+At $\theta=0$ it closes at the two Dirac points $k_2=\pm\pi/2$. For $\theta\neq0$ both minima move by $-\theta/3$ in $k_2$,
+\emph{in the same direction}. This is why one flux can follow the two of them.
+
+\section{The momenta allowed by the flux}
+\label{sec:flux}
+\texttt{coupling\_strength\_add\_ext\_flux} of TeNPy multiplies $c\dd_r c_{r+d}$ by $e^{-i\Phi}$ on the bonds with $d_y>0$ that
+cross from $y=L_y-1$ to $y=0$. On such a bond the Schr\"odinger equation contains
+\begin{equation}
+t\,e^{-i\Phi}\,\psi(x',0).
+\end{equation}
+Extend $\psi$ to all integer $y$ by
+\begin{equation}
+\psi(x,y+L_y)=e^{-i\Phi}\,\psi(x,y).
+\label{eq:twist}
+\end{equation}
+Then $e^{-i\Phi}\psi(x',0)=\psi(x',L_y)$, the extra phase disappears from the equation, and $H$ is the translation invariant
+Eq.~\eqref{eq:H} everywhere. For a plane wave Eq.~\eqref{eq:twist} reads $e^{ik_2L_y}=e^{-i\Phi}$:
+\begin{equation}
+\boxed{\ k_2=\frac{2\pi n-\Phi}{L_y},\qquad n\in\mathbb Z\ }
+\label{eq:momenta}
+\end{equation}
+The minus sign is what fixes the sign in the claim: increasing the flux \emph{lowers} the momenta, as increasing $\theta$
+lowers the minima. $k_1$ is continuous on an infinite cylinder, so only $k_2$ matters.
+
+\paragraph{Conclusion.} The cylinder contains a minimum if Eq.~\eqref{eq:momenta} equals Eq.~\eqref{eq:minima} for some $n$:
+\begin{equation}
+\frac{2\pi n-\Phi}{L_y}=\pm\frac\pi2-\frac\theta3
+\quad\Longleftrightarrow\quad
+\Phi=\mp\frac{\pi L_y}{2}+\frac{L_y\,\theta}{3}\pmod{2\pi}.
+\label{eq:result}
+\end{equation}
+For even $L_y$ the two signs differ by $\pi L_y$, a multiple of $2\pi$, so one flux reaches both minima. Dividing by $\pi$
+gives Eq.~\eqref{eq:claim}. \hfill$\blacksquare$
+
+\paragraph{Odd $L_y$.} The two signs in Eq.~\eqref{eq:result} then differ by $\pi$, so $\texttt{flux}=\pm\frac12+\frac{L_y}{3}\texttt{csl\_theta}$
+reaches only one minimum each.
+
+\section{Values and numerical check}
+Equations~\eqref{eq:H}, \eqref{eq:eps} and \eqref{eq:momenta} were compared with the matrix that the pipeline builds, for
+$L_y=6,7,8$ and random $\theta$ and $\Phi$: the matrices are identical and the spectra agree to $2\times10^{-14}$. The table
+gives the gap of the infinite cylinder from Eqs.~\eqref{eq:eps} and \eqref{eq:momenta}, at the flux of the claim and at
+the flux with the opposite sign of the shift.
+
+\begin{center}
+\begin{tabular}{ccccccc}
+\toprule
+& \multicolumn{2}{c}{\texttt{flux} of Eq.~\eqref{eq:claim}} & 2D gap & \multicolumn{2}{c}{gap at Eq.~\eqref{eq:claim}} & gap, opposite sign\\
+\texttt{csl\_theta} & YC6 & YC8 & $4\sqrt3\sin(\theta/3)$ & YC6 & YC8 & YC6 and YC8\\
+\midrule
+0    & 1    & 0        & 0      & 0      & 0      & 0\\
+0.01 & 1.02 & 0.026667 & 0.0726 & 0.0726 & 0.0726 & 0.1257\\
+0.02 & 1.04 & 0.053333 & 0.1451 & 0.1451 & 0.1451 & 0.2513\\
+0.03 & 1.06 & 0.080000 & 0.2176 & 0.2176 & 0.2176 & 0.3768\\
+0.04 & 1.08 & 0.106667 & 0.2901 & 0.2901 & 0.2901 & 0.5021\\
+0.05 & 1.10 & 0.133333 & 0.3626 & 0.3626 & 0.3626 & 0.6273\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\end{document}

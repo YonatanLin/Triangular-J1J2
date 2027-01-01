@@ -176,8 +176,8 @@ gutzwiller_input_params = [
     # (not named chi...: the .sub passes --chi, argparse's abbreviation of --chi_max)
     ("csl_theta", float, 0.0)  # chiral spin liquid ansatz (model_type CSL): the staggered flux theta, in units of pi as
                                # flux, of the [theta, pi - theta] state (Gutzwiller.MonopoleCondensatePiFluxModel),
-                               # 0: Dirac; _theta_<csl_theta> in the dir name of every CSL run. The Dirac points see the
-                               # flux csl_theta Ly / 3 + flux
+                               # 0: Dirac; _theta_<csl_theta> in the dir name of every CSL run. The Dirac points see
+                               # flux - csl_theta Ly / 3: flux = flux(theta = 0) + csl_theta Ly / 3 stays on them
 ]
 
 # the Kagome Gutzwiller run has the triangular parameters without the triangular geometry, ansatz choice, site

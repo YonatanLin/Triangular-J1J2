@@ -210,15 +210,20 @@ def isEdgeMode(abs_state, side, eps=0.01):
 
 
 
-def getZeroModeSupportSide(zm):
-    site_with_max_norm = np.argmax(np.abs(zm))
-    side = "L" if site_with_max_norm < zm.shape[0]//2 else "R"
-    abs_zm = np.abs(zm)
-    zm_sum = np.sum(abs_zm)
-    n_sites = zm.shape[0]
-    assert(isEdgeMode(abs_zm, side))
-
-    return side
+def SeparateZeroModesBySide(zero_modes, side_tol=0.01):
+    """
+        The zero modes (orthonormal columns, one spin block) rotated to modes at one end of the cylinder each, and their
+        sides, "L" or "R" (by the MPS index halves). They are degenerate, so eigh returns arbitrary combinations of
+        the modes at the two ends (e.g. XC with Ly = 3 and flux 1, two modes per end and spin): the rotation diagonalizes
+        the weight on the left half. The span of the modes of each side, so the state that fills them, does not depend
+        on the combinations of eigh. Raises if a mode has a weight above side_tol on the other half.
+    """
+    left = np.arange(zero_modes.shape[0]) < zero_modes.shape[0] // 2
+    w_left, U = eigh(HT(zero_modes[left]) @ zero_modes[left])
+    assert np.all(np.minimum(np.abs(w_left), np.abs(1 - w_left)) < side_tol), \
+        (f"the zero modes are not separated to the two ends of the cylinder (weights on the left half "
+         f"{np.round(w_left, 4)}), it is too short")
+    return zero_modes @ U, ["L" if w > 0.5 else "R" for w in w_left]
 
 
 def GetCircumferenceMomentum(psi, lat, spin_parity=None, tol=1e-8):
@@ -272,16 +277,12 @@ def GetEigenvectorsForCorrelationMatrixArbitraryOccupation(H, N, psi_support_per
         indices_to_remove = {}
         # assert (np.all(np.abs(e_up[-2:]) < zero_energy_tol) and np.all(np.abs(e_down[-2:]) < zero_energy_tol))
         for spin in ["up", "down"]:
-            indices_to_remove_spin = []
-            for i in range(-1, -1 - num_zero_modes//2, -1):
-                v_spin_i, e_spin_i = eigendata_per_spin[spin][0][:, i], eigendata_per_spin[spin][1][i]
-                assert(np.abs(e_spin_i) < zero_energy_tol)
-                zm_i = v_spin_i
-                support_side = getZeroModeSupportSide(zm_i)
-                if support_side == psi_support_per_spin[spin]:
-                    # indices_to_remove[spin] = i
-                    indices_to_remove_spin.append(i)
-            indices_to_remove[spin] = indices_to_remove_spin
+            v_spin, e_spin = eigendata_per_spin[spin]
+            zero_modes_indices = np.arange(e_spin.shape[0] - num_zero_modes // 2, e_spin.shape[0])
+            assert np.all(np.abs(e_spin[zero_modes_indices]) < zero_energy_tol)
+            v_spin[:, zero_modes_indices], sides = SeparateZeroModesBySide(v_spin[:, zero_modes_indices])
+            indices_to_remove[spin] = [i for i, side in zip(zero_modes_indices, sides)
+                                       if side == psi_support_per_spin[spin]]
     else:
         assert psi_support_per_spin is None, "over specification of orbitals to remove"
 
@@ -1170,6 +1171,8 @@ def GetPiFluxKagomeLattice(site, Lx, Ly, spinfull, bc_MPS, bc=None):
 
 
 def getZeroModesDict(gs_manifold_index):
+    """ the end of the cylinder where the zero modes of each spin block (up spinons, down holes) are left empty, all of
+        them if there are several per end; those of the other end are filled """
     if gs_manifold_index == 0:
         psi_support_per_spin = {"up": "L", "down": "L"}
     elif gs_manifold_index == 1:
@@ -1407,8 +1410,6 @@ def CalculateExactCMatrixForMeanFieldModel(model, model_type, gs_manifold_index,
     zero_modes_indices = np.where(np.abs(e) < zero_energy_tol)
     num_zero_modes = zero_modes_indices[0].shape[0]
     assert (num_zero_modes % 4 == 0), "number of zero modes should be a multiple of 4"
-    if num_zero_modes not in [0, 4]:
-        assert (gs_manifold_index == 0), "don't support gs_manifold_index for more than 4 zero modes"
     print(f"number of zero modes in pi flux model: {num_zero_modes}")
     zero_modes = num_zero_modes > 0
     if model_type in (model_type_Z2_pi_A, model_type_Z2_pi_B):
